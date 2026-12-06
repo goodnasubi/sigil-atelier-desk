@@ -1,4 +1,4 @@
-// 段1 先行原型（暫定構成）— 読み取り専用の仕様表示 UI
+// 段1・段2 先行原型（暫定構成）— 読み取り専用の仕様表示・仕様差分 UI
 // XSS 防止のため innerHTML は一切使用せず、document.createElement と textContent のみで DOM を構築する。
 
 const workspaceSelect = document.getElementById('workspace-select');
@@ -352,6 +352,284 @@ reloadBtn.addEventListener('click', () => {
 
 filterInput.addEventListener('input', () => {
   renderTree();
+});
+
+// ---- 段2: 仕様差分 ----
+
+const tabSpec = document.getElementById('tab-spec');
+const tabDiff = document.getElementById('tab-diff');
+const specLayout = document.querySelector('main.workspace-layout');
+const diffLayout = document.getElementById('diff-layout');
+const snapshotA = document.getElementById('snapshot-a');
+const snapshotB = document.getElementById('snapshot-b');
+const diffBtn = document.getElementById('diff-btn');
+const diffBanner = document.getElementById('diff-banner');
+const diffSummary = document.getElementById('diff-summary');
+const diffContainer = document.getElementById('diff-container');
+
+let activeDiffRequestId = 0;
+let activeSnapshotsRequestId = 0;
+let activeDiffAbortController = null;
+
+const CATEGORY_LABELS = {
+  type: '型定義',
+  signature: 'シグネチャ',
+  effects: '効果',
+  contract: '契約',
+  documentation: '説明',
+  other: 'その他',
+};
+
+function showDiffBanner(message, isError = false) {
+  if (!message) {
+    diffBanner.classList.add('hidden');
+    diffBanner.classList.remove('error');
+    diffBanner.textContent = '';
+    return;
+  }
+  diffBanner.textContent = message;
+  diffBanner.classList.remove('hidden');
+  diffBanner.classList.toggle('error', isError);
+}
+
+function setMode(mode) {
+  const isDiff = mode === 'diff';
+  tabSpec.classList.toggle('active', !isDiff);
+  tabDiff.classList.toggle('active', isDiff);
+  tabSpec.setAttribute('aria-pressed', String(!isDiff));
+  tabDiff.setAttribute('aria-pressed', String(isDiff));
+  specLayout.classList.toggle('hidden', isDiff);
+  diffLayout.classList.toggle('hidden', !isDiff);
+  if (isDiff) {
+    loadSnapshots();
+  }
+}
+
+function formatValue(value) {
+  if (value === null || value === undefined) {
+    return '（なし）';
+  }
+  if (typeof value === 'string') {
+    return value;
+  }
+  return JSON.stringify(value);
+}
+
+function itemLabel(item) {
+  const trait = item.trait ? `${item.trait} for ` : '';
+  return `${item.kind} ${trait}${item.name}`;
+}
+
+function appendChip(parent, className, text) {
+  parent.appendChild(createEl('span', `diff-chip ${className}`, text));
+}
+
+function renderDiffSummary(diff) {
+  clearElement(diffSummary);
+  const s = diff.summary;
+  appendChip(diffSummary, 'added', `追加モジュール ${s.added_modules}`);
+  appendChip(diffSummary, 'removed', `削除モジュール ${s.removed_modules}`);
+  appendChip(diffSummary, 'modified', `変更モジュール ${s.modified_modules}`);
+  appendChip(diffSummary, 'added', `追加項目 ${s.added_items}`);
+  appendChip(diffSummary, 'removed', `削除項目 ${s.removed_items}`);
+  appendChip(diffSummary, 'modified', `変更項目 ${s.modified_items}`);
+  appendChip(diffSummary, '', `変更なし ${s.unchanged_modules}`);
+  if (s.unanalyzed_modules > 0) {
+    appendChip(diffSummary, 'removed', `比較不能 ${s.unanalyzed_modules}`);
+  }
+}
+
+function renderModuleSummaryEntry(entry, kind) {
+  const wrap = createEl('div', `diff-entry ${kind}`);
+  wrap.appendChild(createEl('div', 'mono', `${kind === 'added' ? '＋' : '－'} ${entry.path}`));
+  if (!entry.ok) {
+    wrap.appendChild(createEl('div', 'spec-text', `仕様の取得に失敗: ${entry.error}`));
+    return wrap;
+  }
+  const ul = createEl('ul', 'kv-list');
+  for (const item of entry.items) {
+    ul.appendChild(createEl('li', 'mono', itemLabel(item)));
+  }
+  wrap.appendChild(ul);
+  return wrap;
+}
+
+function renderChange(change) {
+  const row = createEl('div', 'diff-change');
+  row.appendChild(
+    createEl('div', 'meta-key', `${CATEGORY_LABELS[change.category] || change.category}: ${change.field}`),
+  );
+  const values = createEl('div');
+  values.appendChild(createEl('div', 'diff-before mono', `－ ${formatValue(change.before)}`));
+  values.appendChild(createEl('div', 'diff-after mono', `＋ ${formatValue(change.after)}`));
+  row.appendChild(values);
+  return row;
+}
+
+function renderModifiedModule(mod) {
+  const wrap = createEl('div', 'diff-entry modified');
+  wrap.appendChild(createEl('div', 'mono', `～ ${mod.path}`));
+
+  if (mod.format) {
+    wrap.appendChild(
+      renderChange({ field: 'format', category: 'other', before: mod.format.before, after: mod.format.after }),
+    );
+  }
+  for (const change of mod.module_changes) {
+    wrap.appendChild(renderChange({ ...change, field: `module.${change.field}` }));
+  }
+  for (const item of mod.added_items) {
+    wrap.appendChild(createEl('div', 'diff-entry added mono', `＋ ${itemLabel(item)}`));
+  }
+  for (const item of mod.removed_items) {
+    wrap.appendChild(createEl('div', 'diff-entry removed mono', `－ ${itemLabel(item)}`));
+  }
+  for (const item of mod.modified_items) {
+    const itemWrap = createEl('div', 'diff-entry modified');
+    const cats = item.categories.map((c) => CATEGORY_LABELS[c] || c).join('・');
+    itemWrap.appendChild(createEl('div', 'mono', `～ ${itemLabel(item)}（${cats}）`));
+    for (const change of item.changes) {
+      itemWrap.appendChild(renderChange(change));
+    }
+    wrap.appendChild(itemWrap);
+  }
+  return wrap;
+}
+
+function renderDiffSection(title, entries, renderEntry) {
+  if (entries.length === 0) {
+    return null;
+  }
+  const section = createEl('section', 'diff-section');
+  section.appendChild(createEl('h3', '', `${title} (${entries.length})`));
+  for (const entry of entries) {
+    section.appendChild(renderEntry(entry));
+  }
+  return section;
+}
+
+function renderDiff(diff) {
+  clearElement(diffContainer);
+  renderDiffSummary(diff);
+
+  const sections = [
+    renderDiffSection('追加されたモジュール', diff.added_modules, (e) => renderModuleSummaryEntry(e, 'added')),
+    renderDiffSection('削除されたモジュール', diff.removed_modules, (e) => renderModuleSummaryEntry(e, 'removed')),
+    renderDiffSection('変更されたモジュール', diff.modified_modules, renderModifiedModule),
+    renderDiffSection('比較できなかったモジュール', diff.unanalyzed_modules, (e) => {
+      const wrap = createEl('div', 'diff-entry removed');
+      wrap.appendChild(createEl('div', 'mono', e.path));
+      wrap.appendChild(createEl('div', 'spec-text', `A: ${e.a.ok ? 'OK' : e.a.error}`));
+      wrap.appendChild(createEl('div', 'spec-text', `B: ${e.b.ok ? 'OK' : e.b.error}`));
+      return wrap;
+    }),
+  ].filter(Boolean);
+
+  if (sections.length === 0) {
+    diffContainer.appendChild(createEl('p', 'placeholder', '2 つのスナップショットの仕様に差分はありません。'));
+    return;
+  }
+  for (const section of sections) {
+    diffContainer.appendChild(section);
+  }
+}
+
+async function loadSnapshots() {
+  const requestId = ++activeSnapshotsRequestId;
+  try {
+    const query = workspaceSelect.value ? `?workspace=${encodeURIComponent(workspaceSelect.value)}` : '';
+    const res = await fetch(`/api/snapshots${query}`);
+    const data = await res.json();
+    if (requestId !== activeSnapshotsRequestId) {
+      return;
+    }
+    if (!res.ok) {
+      throw new Error(data?.error?.message || `HTTP ${res.status}`);
+    }
+    for (const select of [snapshotA, snapshotB]) {
+      const previous = select.value;
+      clearElement(select);
+      for (const dir of data.snapshots) {
+        const opt = createEl('option', '', dir);
+        opt.value = dir;
+        select.appendChild(opt);
+      }
+      if (previous && data.snapshots.includes(previous)) {
+        select.value = previous;
+      }
+    }
+    if (data.snapshots.length > 1 && snapshotA.value === snapshotB.value) {
+      snapshotB.value = data.snapshots[1];
+    }
+    showDiffBanner(data.truncated ? 'ディレクトリ候補が上限に達したため、一部のみ表示しています。' : '');
+  } catch (err) {
+    if (requestId !== activeSnapshotsRequestId) {
+      return;
+    }
+    showDiffBanner(`スナップショット候補の取得に失敗しました: ${err.message}`, true);
+  }
+}
+
+async function runDiff() {
+  const requestId = ++activeDiffRequestId;
+  if (activeDiffAbortController) {
+    activeDiffAbortController.abort();
+  }
+  const controller = new AbortController();
+  activeDiffAbortController = controller;
+
+  showDiffBanner('');
+  diffSummary.textContent = '比較中...';
+  try {
+    const params = new URLSearchParams({ a: snapshotA.value, b: snapshotB.value });
+    if (workspaceSelect.value) {
+      params.set('workspace', workspaceSelect.value);
+    }
+    const res = await fetch(`/api/spec-diff?${params.toString()}`, { signal: controller.signal });
+    const data = await res.json();
+    if (requestId !== activeDiffRequestId) {
+      return;
+    }
+    if (!res.ok) {
+      throw new Error(data?.error?.message || `HTTP ${res.status}`);
+    }
+    renderDiff(data);
+    const truncated = [data.snapshot_a, data.snapshot_b].filter((x) => x.truncated);
+    if (truncated.length > 0) {
+      showDiffBanner(`走査上限により一部ファイルのみ比較しています: ${truncated.map((x) => `${x.path}（${x.truncate_reason}）`).join(' / ')}`);
+    }
+  } catch (err) {
+    if (requestId !== activeDiffRequestId || err?.name === 'AbortError') {
+      return;
+    }
+    clearElement(diffSummary);
+    clearElement(diffContainer);
+    showDiffBanner(`仕様差分の取得に失敗しました: ${err.message}`, true);
+  } finally {
+    if (activeDiffAbortController === controller) {
+      activeDiffAbortController = null;
+    }
+  }
+}
+
+tabSpec.addEventListener('click', () => setMode('spec'));
+tabDiff.addEventListener('click', () => setMode('diff'));
+diffBtn.addEventListener('click', runDiff);
+workspaceSelect.addEventListener('change', () => {
+  // 差分タブが隠れていても、前のワークスペースの比較結果と保留中の要求を必ず無効化する
+  activeDiffRequestId += 1;
+  // 保留中のスナップショット一覧の応答も無効化する（古いワークスペースの候補で上書きされないように）
+  activeSnapshotsRequestId += 1;
+  if (activeDiffAbortController) {
+    activeDiffAbortController.abort();
+    activeDiffAbortController = null;
+  }
+  clearElement(diffSummary);
+  clearElement(diffContainer);
+  showDiffBanner('');
+  if (!diffLayout.classList.contains('hidden')) {
+    loadSnapshots();
+  }
 });
 
 init();
