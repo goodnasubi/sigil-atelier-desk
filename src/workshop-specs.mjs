@@ -119,14 +119,25 @@ function readSpec(dir, id) {
       if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_BYTES + 200) {
         throw new HttpError(403, '仕様ファイルを参照できません', 'WORKSHOP_STORE_FORBIDDEN');
       }
-      const { confirmedAt, ...spec } = JSON.parse(fs.readFileSync(fd, 'utf8'));
+      const contents = fs.readFileSync(fd, 'utf8');
+      let record;
+      try {
+        record = JSON.parse(contents);
+      } catch {
+        throw invalid('保存された仕様の JSON が不正です');
+      }
+      objectWithFields(record, ['confirmedAt', 'title', 'intent', 'requires', 'ensures', 'effects', 'sources']);
+      const { confirmedAt, ...spec } = record;
+      if (typeof confirmedAt !== 'string' || !Number.isFinite(Date.parse(confirmedAt))) {
+        throw invalid('保存された仕様の確定日時が不正です');
+      }
       return { id, confirmedAt, ...validateSpec(spec) };
     } finally {
       fs.closeSync(fd);
     }
   } catch (error) {
     if (error.code === 'ENOENT') return null;
-    if (error.code === 'ELOOP') {
+    if (['ELOOP', 'EACCES', 'EPERM'].includes(error.code)) {
       throw new HttpError(403, '仕様ファイルを参照できません', 'WORKSHOP_STORE_FORBIDDEN');
     }
     throw error;
@@ -146,8 +157,15 @@ export function listWorkshopSpecs(root) {
   if (!dir) return [];
   const summaries = [];
   for (const id of specIds(dir)) {
-    const spec = readSpec(dir, id);
-    if (spec) summaries.push({ id, title: spec.title, confirmedAt: spec.confirmedAt });
+    try {
+      const spec = readSpec(dir, id);
+      if (spec) summaries.push({ id, title: spec.title, confirmedAt: spec.confirmedAt });
+    } catch (error) {
+      if (!(error instanceof HttpError) ||
+          !['INVALID_WORKSHOP_SPEC', 'WORKSHOP_STORE_FORBIDDEN'].includes(error.code)) {
+        throw error;
+      }
+    }
   }
   return summaries.sort((a, b) => b.confirmedAt.localeCompare(a.confirmedAt) || a.id.localeCompare(b.id));
 }

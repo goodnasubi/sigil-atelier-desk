@@ -123,3 +123,120 @@ test('保存ディレクトリと仕様ファイルのシンボリックリン�
   assert.deepEqual(await (await app.get()).json(), { specs: [] });
   assert.equal((await app.get(`?id=${id}`)).status, 403);
 });
+
+test('壊れた仕様ファイルを一覧から除外し、単体取得ではエラーを返す', async (t) => {
+  const root = workspace(t);
+  const app = await start(root);
+  t.after(app.close);
+  const response = await app.post(spec);
+  assert.equal(response.status, 201);
+  const { id, confirmedAt } = await response.json();
+  const dir = path.join(root, WORKSHOP_SPEC_DIR);
+  const record = { ...spec, confirmedAt };
+  const invalidFiles = [
+    { contents: '{' },
+    { contents: 'null' },
+    { contents: JSON.stringify({ ...record, sources: null }) },
+    { contents: JSON.stringify(spec) },
+    { contents: JSON.stringify({ ...record, confirmedAt: 123 }) },
+    { contents: JSON.stringify({ ...record, confirmedAt: 'invalid date' }) },
+    { contents: ' '.repeat(65 * 1024), forbidden: true },
+    { hardLink: true, forbidden: true },
+  ];
+  for (const [index, { contents, hardLink }] of invalidFiles.entries()) {
+    const invalidId = fixtureId(index);
+    const file = path.join(dir, `${invalidId}.json`);
+    if (hardLink) {
+      const original = path.join(root, 'original.json');
+      fs.writeFileSync(original, JSON.stringify(record));
+      fs.linkSync(original, file);
+    } else {
+      fs.writeFileSync(file, contents);
+    }
+  }
+
+  const list = await app.get();
+  assert.equal(list.status, 200);
+  assert.deepEqual(await list.json(), { specs: [{ id, title: spec.title, confirmedAt }] });
+  for (const [index, { forbidden }] of invalidFiles.entries()) {
+    const detail = await app.get(`?id=${fixtureId(index)}`);
+    assert.equal(detail.status, forbidden ? 403 : 400);
+    assert.equal((await detail.json()).error.code, forbidden ? 'WORKSHOP_STORE_FORBIDDEN' : 'INVALID_WORKSHOP_SPEC');
+  }
+});
+
+function fixtureId(index) {
+  return `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+}
+
+test('500 件目の仕様は確定でき、501 件目は 409 になる', async (t) => {
+  const root = workspace(t);
+  const dir = path.join(root, WORKSHOP_SPEC_DIR);
+  fs.mkdirSync(dir);
+  const record = JSON.stringify({ ...spec, confirmedAt: new Date().toISOString() });
+  for (let index = 0; index < 499; index += 1) {
+    fs.writeFileSync(path.join(dir, `${fixtureId(index)}.json`), record);
+  }
+  const app = await start(root);
+  t.after(app.close);
+  const last = await app.post(spec);
+  assert.equal(last.status, 201);
+  await last.json();
+  const before = fs.readdirSync(dir);
+  assert.equal(before.length, 500);
+  const rejected = await app.post(spec);
+  assert.equal(rejected.status, 409);
+  assert.equal((await rejected.json()).error.code, 'WORKSHOP_STORE_FULL');
+  assert.deepEqual(fs.readdirSync(dir), before);
+});
+
+test('材料件数と全テキスト項目の上限超過を 400 で拒否する', async (t) => {
+  const root = workspace(t);
+  const app = await start(root);
+  t.after(app.close);
+  const source = spec.sources[0];
+  const textLimits = { title: 120, intent: 4000, requires: 2000, ensures: 2000, effects: 2000 };
+  const limits = Object.fromEntries(Object.entries(textLimits).map(([key, limit]) => [key, 'x'.repeat(limit)]));
+  const fullSource = { ...source, reference: 'x'.repeat(1000), note: 'x'.repeat(1000) };
+  const atLimit = await app.post({ ...limits, sources: Array(20).fill(fullSource) });
+  assert.equal(atLimit.status, 201);
+  await atLimit.json();
+
+  const cases = [
+    ['sources', { ...spec, sources: Array(21).fill(source) }],
+    ...Object.entries(textLimits).map(([key, limit]) => [key, { ...spec, [key]: 'x'.repeat(limit + 1) }]),
+    ...['reference', 'note'].map((key) => [key, { ...spec, sources: [{ ...source, [key]: 'x'.repeat(1001) }] }]),
+  ];
+  for (const [field, payload] of cases) {
+    const response = await app.post(payload);
+    assert.equal(response.status, 400, field);
+    assert.equal((await response.json()).error.code, 'INVALID_WORKSHOP_SPEC', field);
+  }
+});
+
+test('保存先への書き込みが EACCES または EROFS で拒否されると 403 を返す', async (t) => {
+  const root = workspace(t);
+  const dir = path.join(root, WORKSHOP_SPEC_DIR);
+  fs.mkdirSync(dir);
+  const app = await start(root);
+  t.after(app.close);
+  const openSync = fs.openSync;
+  for (const code of ['EACCES', 'EROFS']) {
+    const mock = t.mock.method(fs, 'openSync', (file, flags, mode) => {
+      // 権限やマウント設定に依存せず、一時ファイル作成時の OS エラーを再現する。
+      if (flags === 'wx' && path.dirname(file) === dir) {
+        throw Object.assign(new Error(code), { code });
+      }
+      return openSync(file, flags, mode);
+    });
+    try {
+      const response = await app.post(spec);
+      assert.equal(response.status, 403, code);
+      assert.equal((await response.json()).error.code, 'WORKSHOP_STORE_FORBIDDEN', code);
+      assert.equal(mock.mock.callCount(), 1);
+      assert.deepEqual(fs.readdirSync(dir), []);
+    } finally {
+      mock.mock.restore();
+    }
+  }
+});
