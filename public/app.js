@@ -11,6 +11,8 @@ const detailContainer = document.getElementById('detail-container');
 
 let currentTree = null;
 let selectedPath = null;
+let activeTreeRequestId = 0;
+let activeTreeAbortController = null;
 
 function clearElement(el) {
   while (el.firstChild) {
@@ -271,12 +273,22 @@ function renderDetail(mod) {
 }
 
 async function fetchSpecTree(workspaceId) {
+  const requestId = ++activeTreeRequestId;
+  if (activeTreeAbortController) {
+    activeTreeAbortController.abort();
+  }
+  const controller = new AbortController();
+  activeTreeAbortController = controller;
+
   showBanner('');
   treeSummary.textContent = '解析中...';
   try {
     const query = workspaceId ? `?workspace=${encodeURIComponent(workspaceId)}` : '';
-    const res = await fetch(`/api/spec-tree${query}`);
+    const res = await fetch(`/api/spec-tree${query}`, { signal: controller.signal });
     const data = await res.json();
+    if (requestId !== activeTreeRequestId) {
+      return;
+    }
     if (!res.ok) {
       throw new Error(data?.error?.message || `HTTP ${res.status}`);
     }
@@ -296,10 +308,17 @@ async function fetchSpecTree(workspaceId) {
     }
     renderTree();
   } catch (err) {
+    if (requestId !== activeTreeRequestId || err?.name === 'AbortError') {
+      return;
+    }
     currentTree = null;
     renderTree();
     renderDetail(null);
     showBanner(`仕様ツリーの取得に失敗しました: ${err.message}`, true);
+  } finally {
+    if (activeTreeAbortController === controller) {
+      activeTreeAbortController = null;
+    }
   }
 }
 
