@@ -100,6 +100,9 @@ const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(argsLog)}, JSON.stringify(args) + '\\n');
 const file = args[args.length - 1];
 const src = fs.readFileSync(file, 'utf8');
+if (src.includes('MUTATE')) {
+  fs.appendFileSync(file, '// edited during the check\\n');
+}
 if (src.includes('BAD')) {
   process.stdout.write(JSON.stringify({ format: 1, ok: false, diagnostics: [{ file, kind: 'TypeMismatch', phase: 'check', line: 1, col: 1, message: 'x' }] }));
   process.exit(1);
@@ -196,4 +199,30 @@ test('/api/check-run・/api/check-result: 6 状態の遷移と安全境界', asy
   assert.equal((await get('/api/check-run?workspace=ws-0&path=missing.sigil')).status, 404);
   const post = await fetch(`${srv.base}/api/check-run?workspace=ws-0&path=a.sigil`, { method: 'POST' });
   assert.equal(post.status, 405);
+});
+
+test('検査中のソース変更と、走査が除外するディレクトリ内の対象も陳腐化として扱う', async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'atelier-check-'));
+  const ws = path.join(base, 'ws');
+  fs.mkdirSync(path.join(ws, 'target'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'm.sigil'), '// MUTATE\n', 'utf8');
+  fs.writeFileSync(path.join(ws, 'target', 'a.sigil'), '// OK\n', 'utf8');
+  const srv = await start({ allowDirs: [ws], sigilBin: dummyCheckBin(base, path.join(base, 'args.log')) });
+  t.after(async () => {
+    await srv.close();
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+  const get = async (p) => (await fetch(`${srv.base}${p}`)).json();
+
+  // 検査の実行中にソースが変わったら、実行直後の応答でも陳腐化（最新と偽らない）
+  const run = await get('/api/check-run?workspace=ws-0&path=m.sigil');
+  assert.equal(run.stale, true);
+  assert.ok(run.results.every((x) => x.status === 'Stale'));
+
+  // target/ 配下のファイルでも、対象自身の変更を検出する
+  let r = await get('/api/check-run?workspace=ws-0&path=target%2Fa.sigil');
+  assert.equal(r.stale, false);
+  fs.writeFileSync(path.join(ws, 'target', 'a.sigil'), '// OK changed\n', 'utf8');
+  r = await get('/api/check-result?workspace=ws-0&path=target%2Fa.sigil');
+  assert.equal(r.stale, true);
 });

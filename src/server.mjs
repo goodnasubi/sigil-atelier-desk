@@ -445,16 +445,23 @@ export function createAppServer({
         const run = pathname === '/api/check-run';
         const release = limiter.acquireOrThrow();
         try {
-          // 指紋は許可ワークスペース内の全 .sigil から作る（`use` の先の変更でも陳腐化を検出するため）
-          const scan = scanWorkspaceSigilFiles(ws.rootReal, { maxFiles, maxTotalBytes });
-          if (scan.truncated) {
-            throw new HttpError(
-              422,
-              `走査上限に達したため、陳腐化を判定できません: ${scan.truncateReason}`,
-              'SNAPSHOT_SCAN_TRUNCATED',
-            );
-          }
-          const fingerprint = fingerprintFiles(scan.files);
+          // 指紋は許可ワークスペース内の全 .sigil から作る（`use` の先の変更でも陳腐化を検出するため）。
+          // 走査が除外するディレクトリ（target・node_modules・.git）内のファイルを検査した場合も、対象自身は必ず含める
+          const computeFingerprint = () => {
+            const scan = scanWorkspaceSigilFiles(ws.rootReal, { maxFiles, maxTotalBytes });
+            if (scan.truncated) {
+              throw new HttpError(
+                422,
+                `走査上限に達したため、陳腐化を判定できません: ${scan.truncateReason}`,
+                'SNAPSHOT_SCAN_TRUNCATED',
+              );
+            }
+            const files = scan.files.some((f) => f.absPath === resolved.absPath)
+              ? scan.files
+              : [...scan.files, { relPath: resolved.relPath, absPath: resolved.absPath }];
+            return fingerprintFiles(files);
+          };
+          const fingerprint = computeFingerprint();
           const key = `${ws.id}\0${resolved.relPath}`;
           if (run) {
             // 検査は sigil check --json の実行だけ。--trust-base は付けず、ワークスペースへは何も書かない
@@ -466,6 +473,7 @@ export function createAppServer({
               maxBuffer: maxResponseBytes,
             });
             const timestamp = new Date().toISOString();
+            // 実行前の指紋で保管する。実行中にソースが変わっていれば、直後の比較で陳腐化になる
             checkStore.set(key, {
               fingerprint,
               ok: checkJson.ok,
@@ -473,7 +481,7 @@ export function createAppServer({
               results: buildCheckResults(checkJson, { timestamp }),
             });
           }
-          const view = presentCheck({ stored: checkStore.get(key), currentFingerprint: fingerprint });
+          const view = presentCheck({ stored: checkStore.get(key), currentFingerprint: run ? computeFingerprint() : fingerprint });
           sendJson(
             res,
             200,
