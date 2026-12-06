@@ -368,6 +368,7 @@ const diffSummary = document.getElementById('diff-summary');
 const diffContainer = document.getElementById('diff-container');
 
 let activeDiffRequestId = 0;
+let activeSnapshotsRequestId = 0;
 let activeDiffAbortController = null;
 
 const CATEGORY_LABELS = {
@@ -534,10 +535,14 @@ function renderDiff(diff) {
 }
 
 async function loadSnapshots() {
+  const requestId = ++activeSnapshotsRequestId;
   try {
     const query = workspaceSelect.value ? `?workspace=${encodeURIComponent(workspaceSelect.value)}` : '';
     const res = await fetch(`/api/snapshots${query}`);
     const data = await res.json();
+    if (requestId !== activeSnapshotsRequestId) {
+      return;
+    }
     if (!res.ok) {
       throw new Error(data?.error?.message || `HTTP ${res.status}`);
     }
@@ -558,6 +563,9 @@ async function loadSnapshots() {
     }
     showDiffBanner(data.truncated ? 'ディレクトリ候補が上限に達したため、一部のみ表示しています。' : '');
   } catch (err) {
+    if (requestId !== activeSnapshotsRequestId) {
+      return;
+    }
     showDiffBanner(`スナップショット候補の取得に失敗しました: ${err.message}`, true);
   }
 }
@@ -610,6 +618,8 @@ diffBtn.addEventListener('click', runDiff);
 workspaceSelect.addEventListener('change', () => {
   // 差分タブが隠れていても、前のワークスペースの比較結果と保留中の要求を必ず無効化する
   activeDiffRequestId += 1;
+  // 保留中のスナップショット一覧の応答も無効化する（古いワークスペースの候補で上書きされないように）
+  activeSnapshotsRequestId += 1;
   if (activeDiffAbortController) {
     activeDiffAbortController.abort();
     activeDiffAbortController = null;
