@@ -206,50 +206,86 @@ export function createAppServer({
         const ws = registry.get(url.searchParams.get('workspace'));
         const release = limiter.acquireOrThrow();
         try {
+          const deadline = Date.now() + timeoutMs;
           const scan = scanWorkspaceSigilFiles(ws.rootReal, { maxFiles, maxTotalBytes });
           const modules = [];
+          const payload = {
+            provisional: true,
+            stage: 'stage-1-prototype',
+            workspace: { id: ws.id, name: ws.name },
+            truncated: scan.truncated,
+            truncateReason: scan.truncateReason,
+            totalFiles: scan.files.length,
+            totalBytes: scan.totalBytes,
+            modules,
+          };
+          const maxResponseMiB = Math.floor(maxResponseBytes / (1024 * 1024));
+          let cumulativeBytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+          if (cumulativeBytes > maxResponseBytes) {
+            throw new HttpError(
+              413,
+              `JSON レスポンスサイズが上限（${maxResponseMiB} MiB）を超過しました`,
+              'RESPONSE_TOO_LARGE',
+            );
+          }
 
           for (const file of scan.files) {
+            const remainingMs = deadline - Date.now();
+            if (remainingMs <= 0) {
+              throw new HttpError(
+                504,
+                `sigil spec の実行がタイムアウトしました（上限 ${Math.floor(timeoutMs / 1000)} 秒）`,
+                'ANALYSIS_TIMEOUT',
+              );
+            }
+            const remainingBytes = maxResponseBytes - cumulativeBytes;
+            if (remainingBytes <= 0) {
+              throw new HttpError(
+                413,
+                `JSON レスポンスサイズが上限（${maxResponseMiB} MiB）を超過しました`,
+                'RESPONSE_TOO_LARGE',
+              );
+            }
+
+            let moduleEntry;
             try {
               const spec = await runSigilSpec({
                 sigilBin,
                 rootDir: ws.rootReal,
                 absFilePath: file.absPath,
-                timeoutMs,
-                maxBuffer: maxResponseBytes,
+                timeoutMs: remainingMs,
+                maxBuffer: remainingBytes,
               });
-              modules.push({
+              moduleEntry = {
                 path: file.relPath,
                 ok: true,
                 spec,
-              });
+              };
             } catch (err) {
-              if (err instanceof HttpError && err.statusCode === 504) {
+              if (err instanceof HttpError && (err.statusCode === 504 || err.statusCode === 413)) {
                 throw err;
               }
-              modules.push({
+              moduleEntry = {
                 path: file.relPath,
                 ok: false,
                 error: err instanceof Error ? err.message : String(err),
-              });
+              };
             }
+
+            const entryBytes =
+              Buffer.byteLength(JSON.stringify(moduleEntry), 'utf8') + (modules.length > 0 ? 1 : 0);
+            if (cumulativeBytes + entryBytes > maxResponseBytes) {
+              throw new HttpError(
+                413,
+                `JSON レスポンスサイズが上限（${maxResponseMiB} MiB）を超過しました`,
+                'RESPONSE_TOO_LARGE',
+              );
+            }
+            cumulativeBytes += entryBytes;
+            modules.push(moduleEntry);
           }
 
-          sendJson(
-            res,
-            200,
-            {
-              provisional: true,
-              stage: 'stage-1-prototype',
-              workspace: { id: ws.id, name: ws.name },
-              truncated: scan.truncated,
-              truncateReason: scan.truncateReason,
-              totalFiles: scan.files.length,
-              totalBytes: scan.totalBytes,
-              modules,
-            },
-            { isHead, maxResponseBytes },
-          );
+          sendJson(res, 200, payload, { isHead, maxResponseBytes });
         } finally {
           release();
         }
