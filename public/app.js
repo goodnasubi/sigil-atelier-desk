@@ -277,6 +277,8 @@ function renderCheckResult(result) {
 }
 
 function renderCheckCard(modulePath) {
+  // カードを作った時点のワークスペースに結び付ける（切り替え中の旧カードが新しいワークスペースを検査しないように）
+  const ws = workspaceSelect.value;
   const card = createEl('section', 'section-card');
   card.appendChild(createEl('h3', '', '検証結果'));
   const actions = createEl('div', 'check-actions');
@@ -291,7 +293,6 @@ function renderCheckCard(modulePath) {
 
   async function load(run) {
     const requestId = ++activeCheckRequestId;
-    const ws = workspaceSelect.value;
     const endpoint = run ? '/api/check-run' : '/api/check-result';
     runBtn.disabled = true;
     try {
@@ -461,6 +462,9 @@ async function init() {
 
 workspaceSelect.addEventListener('change', () => {
   selectedPath = null;
+  // 旧ワークスペースの詳細（検査ボタンを含む）と保留中の検査応答を、新しいツリーの読込前に捨てる
+  activeCheckRequestId += 1;
+  renderDetail(null);
   fetchSpecTree(workspaceSelect.value);
 });
 
