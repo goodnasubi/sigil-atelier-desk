@@ -324,3 +324,18 @@ body {
 .diff-change { display: grid; grid-template-columns: 9rem 1fr; gap: 0.25rem 0.75rem; margin: 0.2rem 0 0.2rem 1rem; }
 .diff-before { color: #8e2a20; white-space: pre-wrap; word-break: break-all; }
 .diff-after { color: #1b5e3a; white-space: pre-wrap; word-break: break-all; }
+
+/* 段3: 検証結果 */
+.check-actions { display: flex; gap: 12px; align-items: center; margin-bottom: 8px; }
+.check-row { border: 1px solid var(--border, #ccc); border-radius: 6px; padding: 8px 10px; margin-bottom: 6px; }
+.check-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.check-badge { font-weight: 600; padding: 2px 8px; border-radius: 10px; border: 1px solid currentColor; }
+.check-badge-Verified { color: #0b6b2d; background: #dff5e5; }
+.check-badge-TypeChecked { color: #1d4f91; background: #e3eefc; }
+.check-badge-Failed { color: #9b1c1c; background: #fde4e4; }
+.check-badge-CounterExample { color: #8a3b00; background: #ffe9d1; }
+.check-badge-Unverified { color: #555; background: #eee; }
+.check-badge-Stale { color: #6b4f00; background: #fff3c4; border-style: dashed; }
+.check-note { color: #555; font-size: 0.9em; margin: 4px 0 0; }
+.check-counter { color: #8a3b00; margin: 4px 0 0; }
+.check-diag { margin: 4px 0 0; white-space: pre-wrap; }

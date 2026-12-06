@@ -2,7 +2,7 @@
 
 Sigil の IDE（統合開発環境）**Atelier** のリポジトリです。普段の表記は Atelier、公式表記は Sigil Atelier です。
 
-> **重要（暫定構成）**: 現在の実装は ADR 0081 決定 1 に基づく **段1: 仕様表示・段2: 仕様差分（先行原型）** であり、Node.js 標準モジュールのみで構築した薄い暫定構成です。段4 で ADR 0043 正本の Sigil 製構成へ移行します。
+> **重要（暫定構成）**: 現在の実装は ADR 0081 決定 1 に基づく **段1: 仕様表示・段2: 仕様差分・段3: 検証結果＋Docker 配布（先行原型）** であり、Node.js 標準モジュールのみで構築した薄い暫定構成です。段4 で ADR 0043 正本の Sigil 製構成へ移行します。
 
 ## 位置づけ
 
@@ -13,7 +13,7 @@ Sigil の IDE（統合開発環境）**Atelier** のリポジトリです。普�
 - 人間に対しては、コードを書く場ではなく **仕様をレビューする場**（仕様の表示・仕様の差分・検証結果の確認）
 - AI に対しては **言語サーバー**（検査結果・補完・定義の参照などを、機械が使える形で返す窓口）
 
-## 先行原型（段1 仕様表示・段2 仕様差分、暫定構成）の使い方
+## 先行原型（段1 仕様表示・段2 仕様差分・段3 検証結果、暫定構成）の使い方
 
 外部依存はゼロです（Node.js 22+ の標準モジュールのみを使用）。
 
@@ -62,11 +62,55 @@ node src/server.mjs --allow-dir /path/to/sigil-project
 - `summary`: モジュールと項目の追加・削除・変更の件数、変更なしの件数
 - `snapshot_a` / `snapshot_b`: `{ path, total_files, total_bytes, truncated, truncate_reason }`、`provisional` / `stage`（暫定構成の印）
 
+### 段3 検証結果（ADR 0081 決定 1・ADR 0043 決定 1・3）
+
+画面の「仕様表示」で選んだモジュールに「検証結果」カードが出る。「検査を実行」で `sigil check --json` を実行し、結果を `CheckResult`（`kind` × `status`）で表示する。
+
+- `GET /api/check-result?workspace=<id>&path=<relpath>` — 最後に実行した結果を返す。未実行は全種類 `Unverified`。実行後にワークスペースの `.sigil` が変わっていれば全種類を `Stale`（`previous_status` つき）にする。**検査は実行しない**
+- `GET /api/check-run?workspace=<id>&path=<relpath>` — `sigil check --json --root <ws> <file>` を実行して結果を保管し、同じ形で返す（再検証の起点）。読み取り専用の原則のため `GET` のまま（保管先はサーバーのメモリだけで、ワークスペースへは何も書かない）
+
+**画面の 6 状態**（`status` と `kind` から決める）:
+
+| 画面 | `status` | 条件 |
+|---|---|---|
+| 証明済み | `Passed` | `ContractVerification` が成功（契約の結果を返す `sigil` が必要） |
+| 型検査成功 | `Passed` | `TypeCheck` / `EffectCheck` が成功。**証明済みではない**と画面に明記する |
+| 失敗 | `Failed` | 診断あり（診断の位置・種類・メッセージを表示） |
+| 反例あり | `CounterExample` | `counter_example`（具象値）を表示 |
+| 未検証 | `Unverified` | 未実行、または対応する検証器が無い |
+| 陳腐化 | `Stale` | 検査後にソースが変わった |
+
+**判断の記録（Issue #5 で決める事項）**
+
+| 事項 | 決定 | 根拠 |
+|---|---|---|
+| 検査の呼び出し | `sigil check --json --root <許可ワークスペース> <絶対パス>` を shell なしで実行する。オプションは固定で、`--trust-base` は付けない・受け付けない。終了コード 1（診断あり）は結果として解釈する | ADR 0081 決定 3（任意コマンド不可・`--trust-base` の追加変更なし） |
+| 現行 `sigil check --json` の限界 | 出力は `{format, ok, diagnostics}` だけで、契約の静的証明の結果を持たない。このため実機の出力から作る `ContractVerification` は**常に `Unverified`**（成功しても「型検査成功」止まり） | ADR 0043 決定 1（型検査の合格をもって証明済みと表示しない） |
+| 型検査と効果検査の分け方 | 1 回の `sigil check` の診断を、`kind` に `Effect` を含むものは `EffectCheck`、他は `TypeCheck`（構文・字句の誤りを含む）へ振り分ける。構文が壊れて効果検査まで進まないときは `EffectCheck` を `Unverified` とする | `sigil` の診断に検査の種類の欄が無い。推測せず、実行されていない検査を成功・失敗と言わない |
+| 「証明済み」「反例あり」の確認 | 将来の `sigil check --json` が `contracts: [{item, status: proved/counter_example/failed, contract?, counter_example?}]` を返す場合の形を**仮定**して受け付ける。実機はまだ返さないため、固定ベクタ（`test/check-result.test.mjs` の試験用 `sigil`）でだけ確認している | 実機が無い状態を、固定ベクタで DTO と画面の分岐を検証する（Issue の完了条件） |
+| 陳腐化の判定 | 検査時に許可ワークスペースの全 `.sigil`（相対パスと内容）の SHA-256 を保管し、`/api/check-result` で現在の値と比べる。`use` の先の変更も検出するため、ワークスペース全体を見る（走査上限に達したら `422`） | ソースの変更で前回の結果を無効にする（ADR 0043 決定 1）。mtime でなく内容で判定する |
+| 保管 | サーバーのメモリのみ（上限 500 件・再起動で消える）。再起動後は `Unverified`（未実行）に戻る | 読み取り専用・ワークスペースへ書かない |
+| 実行 | 検査 1 回は並行解析枠を 1 つ使い、タイムアウト 30 秒・出力上限は段1 と同じ | 段1 の安全境界を共有する |
+
+**`CheckResult` DTO の形状**（ADR 0043 決定 3）: `{ kind, status, diagnostics, counter_example?, timestamp }`（追加で `item?` / `contract?` / `reason?` / `previous_status?`）。応答は `{ provisional, stage, workspace, path, ran, stale, ok, timestamp, results: CheckResult[] }`。
+
+### Docker 配布
+
+`Dockerfile` は 2 段構成: (1) `rust:1-bookworm` でピン留めした版（`SIGIL_REV`）の `sigil` をビルドし、(2) `node:22-bookworm-slim` に `sigil` と本体だけを入れる。非 root（`node`）で動き、秘密情報・ホストのパスはイメージに含まない。許可ワークスペースは起動時の引数で渡し、読み取り専用でマウントする。
+
+```bash
+docker build -t sigil-atelier-desk .
+docker run --rm -p 127.0.0.1:8080:8080 -v /path/to/sigil-project:/workspace:ro sigil-atelier-desk
+# 別の許可ディレクトリを使うとき: ... sigil-atelier-desk --allow-dir /workspace/sub
+```
+
+ビルドと API・安全境界の確認は `scripts/docker-test.sh`（CI の `docker` ジョブで実行）。ビルド済みの `sigil` を使う場合は `--build-context localsigil=<sigil を含む dir> --build-arg SIGIL_SOURCE=localsigil` を渡す（glibc を揃えること）。
+
 ### 安全境界（ADR 0081 決定 3）
 
 - 起動時に `--allow-dir` で明示されたワークスペースのみを対象とし、読み取り専用（`GET` / `HEAD` のみ許可、それ以外は `405`）
 - 絶対パス・`..`・NULL バイト・シンボリックリンクによる許可ディレクトリ外への脱出を `403` で拒否
-- ブラウザからの任意コマンド実行・`--trust-base` の追加や変更を一切許可しない
+- ブラウザからの任意コマンド実行・`--trust-base` の追加や変更を一切許可しない（`sigil` に渡す引数は固定: `spec --json --root <ws> <file>` / `check --json --root <ws> <file>`）
 - スナップショットの指定も同じ検査（絶対パス・`..`・NULL バイト・バックスラッシュ・`.git` 等の除外ディレクトリ・シンボリックリンクによる脱出を `403`、存在しなければ `404`）を通す
 - 並行解析上限 4（超過時 `429`）、解析タイムアウト 30 秒（超過時 `504`）、JSON レスポンス上限 16 MiB、ワークスペース走査上限 1,000 `.sigil` ファイル / 総 50 MiB
 - 仕様差分（`/api/spec-diff`）: どちらかのスナップショットの走査が上限で打ち切られたら `422`（`SNAPSHOT_SCAN_TRUNCATED`）で拒否する（不完全な一覧では追加・削除を判定できないため）。解析結果の累積が応答上限を超えたら、収集の途中で `413` にする
@@ -88,4 +132,4 @@ npm test
 
 ## 現在の状態
 
-段1（仕様表示）・段2（仕様差分）の先行原型（暫定構成）を実装済みです。先行原型を恒久構成にはしません。段4 で ADR 0043 正本の Sigil 製構成へ移行します。
+段1（仕様表示）・段2（仕様差分）・段3（検証結果と Docker 配布）の先行原型（暫定構成）を実装済みです。先行原型を恒久構成にはしません。段4 で ADR 0043 正本の Sigil 製構成へ移行します。

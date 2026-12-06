@@ -211,6 +211,124 @@ function renderItemCard(item) {
   return card;
 }
 
+// --- 段3: 検証結果（ADR 0043 決定 1・3 の 6 状態） ---
+const CHECK_KIND_LABELS = {
+  TypeCheck: '型検査',
+  EffectCheck: '効果検査',
+  ContractVerification: '契約の検証',
+};
+const STATE_LABELS = {
+  Verified: '証明済み',
+  TypeChecked: '型検査成功',
+  Failed: '失敗',
+  CounterExample: '反例あり',
+  Unverified: '未検証',
+  Stale: '陳腐化',
+};
+let activeCheckRequestId = 0;
+
+function displayState(kind, status) {
+  if (status === 'Passed') {
+    return kind === 'ContractVerification' ? 'Verified' : 'TypeChecked';
+  }
+  if (status === 'Failed' || status === 'CounterExample' || status === 'Stale') {
+    return status;
+  }
+  return 'Unverified';
+}
+
+function formatCounterExample(value) {
+  if (value && typeof value === 'object') {
+    return `{ ${Object.entries(value)
+      .map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)
+      .join(', ')} }`;
+  }
+  return String(value);
+}
+
+function renderCheckResult(result) {
+  const state = displayState(result.kind, result.status);
+  const row = createEl('div', `check-row check-${state}`);
+  const head = createEl('div', 'check-head');
+  head.appendChild(createEl('span', `check-badge check-badge-${state}`, STATE_LABELS[state]));
+  const kindLabel = CHECK_KIND_LABELS[result.kind] || result.kind;
+  head.appendChild(createEl('span', 'check-kind', result.item ? `${kindLabel}（${result.item}）` : kindLabel));
+  if (result.status === 'Stale' && result.previous_status) {
+    head.appendChild(createEl('span', 'check-note', `前回の結果: ${result.previous_status}`));
+  }
+  row.appendChild(head);
+  if (result.status === 'Passed' && result.kind !== 'ContractVerification') {
+    // この種類の検査だけについて述べる（もう一方の結果とは独立。契約の証明でもない）
+    const what = result.kind === 'EffectCheck' ? '効果' : '型';
+    row.appendChild(createEl('p', 'check-note', `${what}の検査に合格しました。契約が証明されたことは意味しません。`));
+  }
+  if (result.reason) {
+    row.appendChild(createEl('p', 'check-note', result.reason));
+  }
+  if (result.contract) {
+    row.appendChild(createEl('p', 'mono check-note', `契約: ${result.contract}`));
+  }
+  if (result.status === 'CounterExample') {
+    row.appendChild(createEl('p', 'mono check-counter', `反例: ${formatCounterExample(result.counter_example)}`));
+  }
+  for (const d of result.diagnostics || []) {
+    const where = d.line ? `${d.file || ''}:${d.line}:${d.col ?? ''} ` : '';
+    row.appendChild(createEl('p', 'mono check-diag', `${where}[${d.kind || ''}] ${d.message || ''}`));
+  }
+  return row;
+}
+
+function renderCheckCard(modulePath) {
+  // カードを作った時点のワークスペースに結び付ける（切り替え中の旧カードが新しいワークスペースを検査しないように）
+  const ws = workspaceSelect.value;
+  const card = createEl('section', 'section-card');
+  card.appendChild(createEl('h3', '', '検証結果'));
+  const actions = createEl('div', 'check-actions');
+  const runBtn = createEl('button', '', '検査を実行');
+  runBtn.type = 'button';
+  actions.appendChild(runBtn);
+  const meta = createEl('span', 'check-note', '');
+  actions.appendChild(meta);
+  card.appendChild(actions);
+  const body = createEl('div', 'check-body');
+  card.appendChild(body);
+
+  async function load(run) {
+    const requestId = ++activeCheckRequestId;
+    const endpoint = run ? '/api/check-run' : '/api/check-result';
+    runBtn.disabled = true;
+    try {
+      const res = await fetch(
+        `${endpoint}?workspace=${encodeURIComponent(ws)}&path=${encodeURIComponent(modulePath)}`,
+      );
+      const data = await res.json();
+      if (requestId !== activeCheckRequestId) {
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(data?.error?.message || `HTTP ${res.status}`);
+      }
+      clearElement(body);
+      for (const r of data.results) {
+        body.appendChild(renderCheckResult(r));
+      }
+      meta.textContent = !data.ran
+        ? '未実行'
+        : `${data.stale ? '陳腐化（ソースが変更されました。再実行してください）' : '最新'} / ${data.timestamp}`;
+    } catch (err) {
+      if (requestId === activeCheckRequestId) {
+        clearElement(body);
+        body.appendChild(createEl('p', 'status-banner error', `検査結果の取得に失敗しました: ${err.message}`));
+      }
+    } finally {
+      runBtn.disabled = false;
+    }
+  }
+  runBtn.addEventListener('click', () => load(true));
+  load(false);
+  return card;
+}
+
 function renderDetail(mod) {
   clearElement(detailContainer);
 
@@ -225,6 +343,8 @@ function renderDetail(mod) {
   if (!mod.ok) {
     headCard.appendChild(createEl('p', 'status-banner error', `仕様の取得に失敗しました: ${mod.error || '不明なエラー'}`));
     detailContainer.appendChild(headCard);
+    // 仕様を取れないモジュールこそ検査結果（診断）が要る
+    detailContainer.appendChild(renderCheckCard(mod.path));
     return;
   }
 
@@ -244,6 +364,7 @@ function renderDetail(mod) {
     headCard.appendChild(createEl('div', 'spec-text', moduleInfo.text));
   }
   detailContainer.appendChild(headCard);
+  detailContainer.appendChild(renderCheckCard(mod.path));
 
   const items = Array.isArray(spec.items) ? spec.items : [];
   const typeItems = items.filter((it) => ['type', 'struct', 'enum'].includes(it?.kind));
@@ -343,6 +464,9 @@ async function init() {
 
 workspaceSelect.addEventListener('change', () => {
   selectedPath = null;
+  // 旧ワークスペースの詳細（検査ボタンを含む）と保留中の検査応答を、新しいツリーの読込前に捨てる
+  activeCheckRequestId += 1;
+  renderDetail(null);
   fetchSpecTree(workspaceSelect.value);
 });
 
