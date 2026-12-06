@@ -608,6 +608,15 @@ tabSpec.addEventListener('click', () => setMode('spec'));
 tabDiff.addEventListener('click', () => setMode('diff'));
 diffBtn.addEventListener('click', runDiff);
 workspaceSelect.addEventListener('change', () => {
+  // 差分タブが隠れていても、前のワークスペースの比較結果と保留中の要求を必ず無効化する
+  activeDiffRequestId += 1;
+  if (activeDiffAbortController) {
+    activeDiffAbortController.abort();
+    activeDiffAbortController = null;
+  }
+  clearElement(diffSummary);
+  clearElement(diffContainer);
+  showDiffBanner('');
   if (!diffLayout.classList.contains('hidden')) {
     loadSnapshots();
   }

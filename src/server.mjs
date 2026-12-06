@@ -322,8 +322,34 @@ export function createAppServer({
           const deadline = Date.now() + timeoutMs;
           const maxResponseMiB = Math.floor(maxResponseBytes / (1024 * 1024));
 
-          const collect = async (snap) => {
-            const scan = scanWorkspaceSigilFiles(snap.absPath, { maxFiles, maxTotalBytes });
+          const tooLarge = () =>
+            new HttpError(
+              413,
+              `JSON レスポンスサイズが上限（${maxResponseMiB} MiB）を超過しました`,
+              'RESPONSE_TOO_LARGE',
+            );
+
+          // 先に両方を走査する。どちらかが上限で打ち切られたら、収集した一覧に無いことは
+          // 「そのスナップショットにファイルが無い」ことを意味しないので、不完全な比較は拒否する（誤った追加・削除の報告を防ぐ）
+          const scanA = scanWorkspaceSigilFiles(snapA.absPath, { maxFiles, maxTotalBytes });
+          const scanB = scanWorkspaceSigilFiles(snapB.absPath, { maxFiles, maxTotalBytes });
+          const cut = [
+            [snapA, scanA],
+            [snapB, scanB],
+          ].filter(([, scan]) => scan.truncated);
+          if (cut.length > 0) {
+            throw new HttpError(
+              422,
+              `走査上限に達したため、比較できません（不完全な一覧では追加・削除を判定できません）: ${cut
+                .map(([snap, scan]) => `${snap.relPath}（${scan.truncateReason}）`)
+                .join(' / ')}`,
+              'SNAPSHOT_SCAN_TRUNCATED',
+            );
+          }
+
+          // 2 つのスナップショットで解析結果の累積量を数え、応答の上限を収集の途中でも守る（/api/spec-tree と同じ方針）
+          let cumulativeBytes = 0;
+          const collect = async (snap, scan) => {
             const modules = [];
             for (const file of scan.files) {
               const remainingMs = deadline - Date.now();
@@ -334,25 +360,35 @@ export function createAppServer({
                   'ANALYSIS_TIMEOUT',
                 );
               }
+              const remainingBytes = maxResponseBytes - cumulativeBytes;
+              if (remainingBytes <= 0) {
+                throw tooLarge();
+              }
+              let entry;
               try {
                 const spec = await runSigilSpec({
                   sigilBin,
                   rootDir: snap.absPath,
                   absFilePath: file.absPath,
                   timeoutMs: remainingMs,
-                  maxBuffer: maxResponseBytes,
+                  maxBuffer: remainingBytes,
                 });
-                modules.push({ path: file.relPath, ok: true, spec });
+                entry = { path: file.relPath, ok: true, spec };
               } catch (err) {
                 if (err instanceof HttpError && (err.statusCode === 504 || err.statusCode === 413)) {
                   throw err;
                 }
-                modules.push({
+                entry = {
                   path: file.relPath,
                   ok: false,
                   error: err instanceof Error ? err.message : String(err),
-                });
+                };
               }
+              cumulativeBytes += Buffer.byteLength(JSON.stringify(entry), 'utf8');
+              if (cumulativeBytes > maxResponseBytes) {
+                throw tooLarge();
+              }
+              modules.push(entry);
             }
             return {
               modules,
@@ -367,8 +403,8 @@ export function createAppServer({
           };
 
           // 並行解析数の上限を守るため、2 つのスナップショットは順に解析する（1 リクエスト = 同時 1 プロセス）
-          const resultA = await collect(snapA);
-          const resultB = await collect(snapB);
+          const resultA = await collect(snapA, scanA);
+          const resultB = await collect(snapB, scanB);
           const diff = diffSnapshots(resultA.modules, resultB.modules);
 
           const payload = {

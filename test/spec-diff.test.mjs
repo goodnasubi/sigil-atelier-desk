@@ -335,3 +335,18 @@ test('画面: 仕様差分のタブがあり、app.js は innerHTML を使わな
   assert.equal(js.includes('.innerHTML'), false);
   assert.ok(js.includes('/api/spec-diff'));
 });
+
+test('GET /api/spec-diff: どちらかの走査が上限で打ち切られたら比較を拒否する（誤った追加・削除を出さない）', async (t) => {
+  const { srv } = await withServer(t, { server: { maxFiles: 2 } });
+  const res = await fetch(`${srv.baseUrl}/api/spec-diff?workspace=ws-0&a=v1&b=v2`);
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error.code, 'SNAPSHOT_SCAN_TRUNCATED');
+});
+
+test('GET /api/spec-diff: 収集中の解析結果の累積が応答の上限を超えたら 413（差分の構築前に止める）', async (t) => {
+  const { srv } = await withServer(t, { server: { maxResponseBytes: 600 } });
+  const res = await fetch(`${srv.baseUrl}/api/spec-diff?workspace=ws-0&a=v1&b=v2`);
+  assert.equal(res.status, 413);
+  assert.equal((await res.json()).error.code, 'RESPONSE_TOO_LARGE');
+});
