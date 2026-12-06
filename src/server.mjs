@@ -16,6 +16,12 @@ import {
   resolveSafeSnapshotDir,
   scanWorkspaceSigilFiles,
 } from './security.mjs';
+import {
+  confirmWorkshopSpec,
+  getWorkshopSpec,
+  listWorkshopSpecs,
+  readWorkshopSpec,
+} from './workshop-specs.mjs';
 import { diffSnapshots } from './spec-diff.mjs';
 import { runSigilSpec } from './sigil-runner.mjs';
 import {
@@ -36,6 +42,7 @@ const STATIC_ASSETS = new Map([
   ['/', { file: 'index.html', contentType: 'text/html; charset=utf-8' }],
   ['/index.html', { file: 'index.html', contentType: 'text/html; charset=utf-8' }],
   ['/style.css', { file: 'style.css', contentType: 'text/css; charset=utf-8' }],
+  ['/design.js', { file: 'design.js', contentType: 'application/javascript; charset=utf-8' }],
   ['/app.js', { file: 'app.js', contentType: 'application/javascript; charset=utf-8' }],
 ]);
 
@@ -139,7 +146,7 @@ export function parseCliArgs(argv) {
 }
 
 /**
- * 読み取り専用の先行原型（段1 仕様表示＋段2 仕様差分＋段3 検証結果）HTTP サーバーを生成する。
+ * 工房段 (ii) の先行原型HTTP サーバーを生成する。
  */
 export function createAppServer({
   allowDirs = [],
@@ -158,24 +165,6 @@ export function createAppServer({
     const method = (req.method || 'GET').toUpperCase();
     const isHead = method === 'HEAD';
 
-    // 読み取り専用（GET / HEAD のみ許可）
-    if (method !== 'GET' && method !== 'HEAD') {
-      const body = JSON.stringify({
-        error: {
-          code: 'METHOD_NOT_ALLOWED',
-          message: '読み取り専用サーバーのため GET / HEAD 以外は許可されていません',
-        },
-      });
-      res.writeHead(405, {
-        ...SECURITY_HEADERS,
-        Allow: 'GET, HEAD',
-        'Content-Type': 'application/json; charset=utf-8',
-        'Content-Length': Buffer.byteLength(body, 'utf8'),
-      });
-      res.end(body);
-      return;
-    }
-
     let url;
     try {
       url = new URL(req.url || '/', 'http://127.0.0.1');
@@ -190,8 +179,44 @@ export function createAppServer({
     }
 
     const pathname = url.pathname;
+    const workshopRoute = pathname === '/api/workshop-specs';
+
+    if (method !== 'GET' && method !== 'HEAD' && !(method === 'POST' && workshopRoute)) {
+      const body = JSON.stringify({
+        error: {
+          code: 'METHOD_NOT_ALLOWED',
+          message: 'このエンドポイントでは指定されたメソッドを利用できません',
+        },
+      });
+      res.writeHead(405, {
+        ...SECURITY_HEADERS,
+        Allow: workshopRoute ? 'GET, HEAD, POST' : 'GET, HEAD',
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(body, 'utf8'),
+      });
+      res.end(body);
+      return;
+    }
+
 
     try {
+      if (workshopRoute) {
+        const ws = registry.get(url.searchParams.get('workspace'));
+        const id = url.searchParams.get('id');
+        if (method === 'POST') {
+          if ([...url.searchParams.keys()].some((key) => key !== 'workspace')) {
+            throw new HttpError(400, '確定時はワークスペースだけを指定してください', 'INVALID_WORKSHOP_SPEC');
+          }
+          const spec = await readWorkshopSpec(req);
+          sendJson(res, 201, confirmWorkshopSpec(ws.rootReal, spec), { maxResponseBytes });
+        } else {
+          const payload = id === null
+            ? { specs: listWorkshopSpecs(ws.rootReal) }
+            : getWorkshopSpec(ws.rootReal, id);
+          sendJson(res, 200, payload, { isHead, maxResponseBytes });
+        }
+        return;
+      }
       if (pathname === '/api/health') {
         sendJson(
           res,
@@ -575,7 +600,7 @@ export function createAppServer({
 }
 
 function printUsage() {
-  console.log(`Sigil Atelier 先行原型（段1 仕様表示＋段2 仕様差分＋段3 検証結果・暫定構成・読み取り専用）
+  console.log(`Sigil Atelier 先行原型（段1 仕様表示＋段2 仕様差分＋段3 検証結果・工房段 (ii)・暫定構成）
 
 使い方:
   node src/server.mjs [オプション]
@@ -603,7 +628,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     server.listen(args.port, args.host, () => {
       const addr = server.address();
       const boundPort = typeof addr === 'object' && addr ? addr.port : args.port;
-      console.log(`Sigil Atelier 先行原型（段3 まで・暫定構成）を起動しました: http://${args.host}:${boundPort}`);
+      console.log(`Sigil Atelier 先行原型（工房段 (ii)・暫定構成）を起動しました: http://${args.host}:${boundPort}`);
     });
   } catch (err) {
     console.error(`起動エラー: ${err instanceof Error ? err.message : String(err)}`);

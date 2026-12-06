@@ -11,7 +11,7 @@
       <div class="header-top">
         <div class="brand">
           <h1>Sigil Atelier</h1>
-          <span class="badge-provisional">工房段 (i) 暫定構成・読み取り専用</span>
+          <span class="badge-provisional">工房段 (ii) 暫定構成</span>
         </div>
       </div>
     </header>
@@ -60,6 +60,57 @@
               <ol id="jobs" class="job-list"></ol>
             </section>
           </div>
+        </div>
+
+        <div id="design" class="design-room hidden">
+          <div class="design-workspace controls">
+            <label for="design-workspace">ワークスペース</label>
+            <select id="design-workspace" disabled></select>
+          </div>
+
+          <div class="design-grid">
+            <section class="design-panel" aria-labelledby="design-draft-title">
+              <h3 id="design-draft-title">仕様を書く</h3>
+              <form id="design-form">
+                <fieldset id="design-fields" disabled>
+                  <label>件名（必須）<input name="title" maxlength="120" required /></label>
+                  <label>自由文・意図<textarea name="intent" rows="3" maxlength="4000"></textarea></label>
+                  <div class="design-contract">
+                    <label>事前条件<textarea name="requires" rows="2" maxlength="2000"></textarea></label>
+                    <label>事後条件・受け入れ基準（必須）<textarea name="ensures" rows="2" maxlength="2000" required></textarea></label>
+                    <label>効果<textarea name="effects" rows="2" maxlength="2000"></textarea></label>
+                  </div>
+                  <fieldset class="design-sources">
+                    <legend>調査材料</legend>
+                    <p>出典と、仕様に反映した根拠を記録できます。ファイル・画像・動画は名前や URL を入力します。</p>
+                    <div id="design-source-rows"></div>
+                    <button id="design-add-source" type="button">＋ 材料を追加</button>
+                  </fieldset>
+                  <button class="design-primary" type="submit">確定前に確認</button>
+                </fieldset>
+              </form>
+              <p id="design-save-status" role="status"></p>
+            </section>
+
+            <section class="design-panel" aria-labelledby="design-orders-title">
+              <h3 id="design-orders-title">確定仕様</h3>
+              <p>注文書・検品の受け入れ基準</p>
+              <p id="design-list-status" role="status"></p>
+              <ul id="design-orders"></ul>
+              <div id="design-order-detail" aria-live="polite"></div>
+            </section>
+          </div>
+
+          <dialog id="design-review" class="design-panel" aria-labelledby="design-review-title">
+            <h3 id="design-review-title">仕様を確定する前に</h3>
+            <p id="design-review-workspace"></p>
+            <div id="design-preview"></div>
+            <div class="design-actions">
+              <button id="design-edit" type="button">編集に戻る</button>
+              <button id="design-confirm" class="design-primary" type="button">仕様を確定</button>
+            </div>
+            <p id="design-review-status" role="status"></p>
+          </dialog>
         </div>
 
         <div id="inspection" class="hidden">
