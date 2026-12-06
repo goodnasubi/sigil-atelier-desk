@@ -195,7 +195,7 @@ function renderItemCard(item) {
   }
 
   if (item.intent) {
-    const intentRow = createEl('div', 'meta-grid');
+    const intentRow = createEl('div', 'meta-grid spec-only');
     appendMetaRow(intentRow, 'intent', item.intent);
     card.appendChild(intentRow);
   }
@@ -351,7 +351,7 @@ function renderDetail(mod) {
   const spec = mod.spec || {};
   const moduleInfo = spec.module || {};
 
-  const metaGrid = createEl('div', 'meta-grid');
+  const metaGrid = createEl('div', 'meta-grid spec-only');
   appendMetaRow(metaGrid, 'format', spec.format);
   appendMetaRow(metaGrid, 'targets', moduleInfo.targets);
   appendMetaRow(metaGrid, 'uses', moduleInfo.uses);
@@ -361,7 +361,7 @@ function renderDetail(mod) {
   headCard.appendChild(metaGrid);
 
   if (moduleInfo.text) {
-    headCard.appendChild(createEl('div', 'spec-text', moduleInfo.text));
+    headCard.appendChild(createEl('div', 'spec-text spec-only', moduleInfo.text));
   }
   detailContainer.appendChild(headCard);
   detailContainer.appendChild(renderCheckCard(mod.path));
@@ -370,7 +370,7 @@ function renderDetail(mod) {
   const typeItems = items.filter((it) => ['type', 'struct', 'enum'].includes(it?.kind));
   const fnItems = items.filter((it) => !['type', 'struct', 'enum'].includes(it?.kind));
 
-  const typeSection = createEl('section', 'section-card');
+  const typeSection = createEl('section', 'section-card spec-only');
   typeSection.appendChild(createEl('h3', '', `型定義 (${typeItems.length})`));
   if (typeItems.length === 0) {
     typeSection.appendChild(createEl('p', 'placeholder', '型定義はありません。'));
@@ -381,7 +381,7 @@ function renderDetail(mod) {
   }
   detailContainer.appendChild(typeSection);
 
-  const fnSection = createEl('section', 'section-card');
+  const fnSection = createEl('section', 'section-card spec-only');
   fnSection.appendChild(createEl('h3', '', `関数・メソッド・トレイト (${fnItems.length})`));
   if (fnItems.length === 0) {
     fnSection.appendChild(createEl('p', 'placeholder', '関数・メソッド・トレイトはありません。'));
@@ -456,9 +456,14 @@ async function init() {
       opt.value = ws.id;
       workspaceSelect.appendChild(opt);
     }
+    if (!diffLayout.classList.contains('hidden')) {
+      loadSnapshots();
+    }
     await fetchSpecTree(workspaceSelect.value);
   } catch (err) {
-    showBanner(`初期化に失敗しました: ${err.message}`, true);
+    const message = `初期化に失敗しました: ${err.message}`;
+    showBanner(message, true);
+    showDiffBanner(message, true);
   }
 }
 
@@ -482,7 +487,8 @@ filterInput.addEventListener('input', () => {
 
 const tabSpec = document.getElementById('tab-spec');
 const tabDiff = document.getElementById('tab-diff');
-const specLayout = document.querySelector('main.workspace-layout');
+const tabCheck = document.getElementById('tab-check');
+const specLayout = document.querySelector('.workspace-layout');
 const diffLayout = document.getElementById('diff-layout');
 const snapshotA = document.getElementById('snapshot-a');
 const snapshotB = document.getElementById('snapshot-b');
@@ -518,13 +524,16 @@ function showDiffBanner(message, isError = false) {
 
 function setMode(mode) {
   const isDiff = mode === 'diff';
-  tabSpec.classList.toggle('active', !isDiff);
-  tabDiff.classList.toggle('active', isDiff);
-  tabSpec.setAttribute('aria-pressed', String(!isDiff));
-  tabDiff.setAttribute('aria-pressed', String(isDiff));
+  document.getElementById('module-detail').setAttribute('aria-label', mode === 'check' ? '検証結果' : '仕様詳細');
+  for (const [tabMode, tab] of [['spec', tabSpec], ['diff', tabDiff], ['check', tabCheck]]) {
+    const active = mode === tabMode;
+    tab.classList.toggle('active', active);
+    tab.setAttribute('aria-pressed', String(active));
+  }
+  specLayout.classList.toggle('check-mode', mode === 'check');
   specLayout.classList.toggle('hidden', isDiff);
   diffLayout.classList.toggle('hidden', !isDiff);
-  if (isDiff) {
+  if (isDiff && workspaceSelect.value) {
     loadSnapshots();
   }
 }
@@ -738,6 +747,7 @@ async function runDiff() {
 
 tabSpec.addEventListener('click', () => setMode('spec'));
 tabDiff.addEventListener('click', () => setMode('diff'));
+tabCheck.addEventListener('click', () => setMode('check'));
 diffBtn.addEventListener('click', runDiff);
 workspaceSelect.addEventListener('change', () => {
   // 差分タブが隠れていても、前のワークスペースの比較結果と保留中の要求を必ず無効化する
@@ -756,4 +766,164 @@ workspaceSelect.addEventListener('change', () => {
   }
 });
 
-init();
+// ---- 工房段 (i): 家と読み取り用の見本データ ----
+
+const masterQueue = document.getElementById('master-queue');
+const queueSample = document.getElementById('queue-sample');
+const pendingReviews = [
+  {
+    status: '承認待ち',
+    title: '検証結果に対象の仕様を添える',
+    summary: '同じ関数に複数の契約があるとき、どの契約の結果か識別できるようにする。',
+  },
+  {
+    status: '判断待ち',
+    title: '比較できなかった仕様の扱い',
+    summary: '片方の仕様が読み取れない場合、変更件数に含めず、理由を一覧に表示する。',
+  },
+];
+
+function renderMasterQueue() {
+  clearElement(masterQueue);
+  const entries = queueSample.value === 'empty' ? [] : pendingReviews;
+  if (entries.length === 0) {
+    masterQueue.appendChild(createEl('p', 'queue-empty', '親方の番は空です。工房は順調に回っています。'));
+    return;
+  }
+  const list = createEl('ul', 'queue-list');
+  for (const entry of entries) {
+    const row = createEl('li');
+    row.append(
+      createEl('span', 'work-status', entry.status),
+      createEl('h3', '', entry.title),
+      createEl('p', '', entry.summary),
+    );
+    list.appendChild(row);
+  }
+  masterQueue.appendChild(list);
+}
+
+const families = new Map([
+  ['claude', '#a54a29'],
+  ['codex', '#18716b'],
+  ['agy', '#6548a3'],
+]);
+const workStates = {
+  working: '作業中',
+  blocked: '詰まり',
+  waiting: '待ち',
+};
+const apprentices = [
+  { name: 'ミナ', family: 'claude', portrait: 'cap', state: 'working', job: '仕様差分に変更理由を添える' },
+  { name: 'レン', family: 'claude', portrait: 'hood', state: 'working', job: '契約の表示例を整理する' },
+  { name: 'ノア', family: 'codex', portrait: 'glasses', state: 'blocked', job: '比較不能の表示方針を確かめる' },
+  { name: 'ハル', family: 'agy', portrait: 'braids', state: 'waiting', job: 'モジュール検索の仕様を確認する' },
+];
+
+// 席の系統色 (a) と、個体ごとに作り置いた輪郭・顔・持ち物を重ねる。
+const portraits = {
+  cap: [
+    '...aaaa.....', '..aaaaaa....', '..aaaaaaa...', '...ssf.ss...',
+    '...ssssss...', '....ssss..d.', '..daaaad.dd.', '..daaaaddd..',
+    '...aaaa.....', '...d..d.....',
+  ],
+  hood: [
+    '....aa......', '...aaaa.....', '..aaaaaa....', '..assssa....',
+    '..asffsa....', '..assssa....', '.aaaddaaa...', '.daaaaaad...',
+    '...aaaa.....', '...ddddd....',
+  ],
+  glasses: [
+    '..fff.f.....', '..ffffff....', '..fssssf..s.', '..sddsdds.s.',
+    '..ssssss..d.', '...ssss...d.', '..daaaadddd.', '..daaaa.....',
+    '...aaaa.....', '...d..d.....',
+  ],
+  braids: [
+    '........fff.', '...ffff..f..', '..fffffffff.', '..fssssf....',
+    '..fsffsff...', '.ffssssff...', '.f.aaaa.f...', '...daaad....',
+    '...aaaa.....', '...dddd.....',
+  ],
+};
+
+function renderPortrait(apprentice, color) {
+  const pixels = portraits[apprentice.portrait];
+  const canvas = createEl('canvas', 'pixel-portrait');
+  canvas.width = pixels[0].length;
+  canvas.height = pixels.length;
+  canvas.setAttribute('aria-hidden', 'true');
+  const pen = canvas.getContext('2d');
+  const palette = { a: color, s: '#f5c89d', f: '#543829', d: '#292739' };
+  pixels.forEach((row, y) => {
+    [...row].forEach((pixel, x) => {
+      if (pixel !== '.') {
+        pen.fillStyle = palette[pixel];
+        pen.fillRect(x, y, 1, 1);
+      }
+    });
+  });
+  return canvas;
+}
+
+function renderWorkshop() {
+  const seats = document.getElementById('apprentices');
+  const jobs = document.getElementById('jobs');
+  for (const apprentice of apprentices) {
+    const { name, family, state, job } = apprentice;
+    const color = families.get(family) ?? '#53606b';
+    const seat = createEl('li', `apprentice ${state}`);
+    seat.style.setProperty('--family-color', color);
+    const identity = createEl('div');
+    identity.append(createEl('strong', '', name), createEl('span', 'family', family));
+    seat.append(renderPortrait(apprentice, color), identity, createEl('span', `work-status ${state}`, workStates[state]));
+    seats.appendChild(seat);
+
+    const entry = createEl('li');
+    entry.append(
+      createEl('span', `work-status ${state}`, workStates[state]),
+      createEl('strong', '', job),
+      createEl('span', 'job-apprentice', name),
+    );
+    jobs.appendChild(entry);
+  }
+}
+
+const floors = new Map([
+  ['status', ['4階 状況室', 'プロジェクト全体の進捗、節目、詰まりを見渡す画面は今後の段で作ります。']],
+  ['design', ['3階 設計室', '仕様を書く机と調査資料の受け口は工房段 (ii) で作ります。']],
+  ['inspection', ['2階 検品室']],
+  ['workshop', ['1階 作業場']],
+  ['archive', ['地下1階 記録庫', '実行と判断の記録を閲覧する画面は工房段 (iii) で作ります。']],
+]);
+const house = document.getElementById('house');
+const floorDetail = document.getElementById('floor-detail');
+const floorTitle = document.getElementById('floor-title');
+const floorPlan = document.getElementById('floor-plan');
+const workshop = document.getElementById('workshop');
+const inspection = document.getElementById('inspection');
+let inspectionStarted = false;
+
+function showFloor({ moveFocus = false } = {}) {
+  const room = window.location.hash.slice(1);
+  const [title, plan] = floors.get(room) ?? [];
+  house.classList.toggle('hidden', Boolean(title));
+  floorDetail.classList.toggle('hidden', !title);
+  workshop.classList.toggle('hidden', room !== 'workshop');
+  inspection.classList.toggle('hidden', room !== 'inspection');
+  floorTitle.textContent = title ?? '';
+  floorPlan.textContent = plan ?? '';
+  floorPlan.classList.toggle('hidden', !plan);
+  if (room === 'inspection' && !inspectionStarted) {
+    inspectionStarted = true;
+    init();
+  }
+  if (moveFocus) {
+    const heading = title ? floorTitle : document.getElementById('master-title');
+    heading.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }
+}
+
+queueSample.addEventListener('change', renderMasterQueue);
+window.addEventListener('hashchange', () => showFloor({ moveFocus: true }));
+renderMasterQueue();
+renderWorkshop();
+showFloor();
