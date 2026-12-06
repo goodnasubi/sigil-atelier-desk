@@ -8,7 +8,8 @@ export const MAX_RESPONSE_BYTES = 16 * 1024 * 1024; // 16 MiB
 export const MAX_SIGIL_FILES = 1_000;
 export const MAX_SCAN_TOTAL_BYTES = 50 * 1024 * 1024; // 50 MiB
 
-const EXCLUDED_DIRS = new Set(['.git', 'target', 'node_modules']);
+export const WORKSHOP_SPEC_DIR = '.atelier-specs';
+const EXCLUDED_DIRS = new Set(['.git', 'target', 'node_modules', WORKSHOP_SPEC_DIR]);
 
 export class HttpError extends Error {
   constructor(statusCode, message, code = 'ERROR') {

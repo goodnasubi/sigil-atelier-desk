@@ -1,3 +1,5 @@
+import { openDesignRoom } from './design.js';
+
 // 段1・段2 先行原型（暫定構成）— 読み取り専用の仕様表示・仕様差分 UI
 // XSS 防止のため innerHTML は一切使用せず、document.createElement と textContent のみで DOM を構築する。
 
@@ -888,7 +890,7 @@ function renderWorkshop() {
 
 const floors = new Map([
   ['status', ['4階 状況室', 'プロジェクト全体の進捗、節目、詰まりを見渡す画面は今後の段で作ります。']],
-  ['design', ['3階 設計室', '仕様を書く机と調査資料の受け口は工房段 (ii) で作ります。']],
+  ['design', ['3階 設計室']],
   ['inspection', ['2階 検品室']],
   ['workshop', ['1階 作業場']],
   ['archive', ['地下1階 記録庫', '実行と判断の記録を閲覧する画面は工房段 (iii) で作ります。']],
@@ -906,6 +908,8 @@ function showFloor({ moveFocus = false } = {}) {
   const [title, plan] = floors.get(room) ?? [];
   house.classList.toggle('hidden', Boolean(title));
   floorDetail.classList.toggle('hidden', !title);
+  document.getElementById('design').classList.toggle('hidden', room !== 'design');
+  if (room === 'design') openDesignRoom();
   workshop.classList.toggle('hidden', room !== 'workshop');
   inspection.classList.toggle('hidden', room !== 'inspection');
   floorTitle.textContent = title ?? '';

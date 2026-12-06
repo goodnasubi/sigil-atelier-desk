@@ -2,7 +2,7 @@
 
 Sigil の IDE（統合開発環境）**Atelier** のリポジトリです。普段の表記は Atelier、公式表記は Sigil Atelier です。
 
-> **暫定構成**: 段1〜段3の先行原型（仕様表示・仕様差分・検証結果＋Docker 配布）を、ADR 0083 の **工房段 (i) 作業場の表示（読み取り）** へ拡張しました。工房の形が固まった後、段4で ADR 0043 の Sigil 製構成へ移行します。
+> **暫定構成**: 段1〜段3の先行原型（仕様表示・仕様差分・検証結果＋Docker 配布）を、ADR 0083 の **工房段 (ii) 仕様を書く＋調査** へ拡張しました。工房の形が固まった後、段4で ADR 0043 の Sigil 製構成へ移行します。
 
 ## 位置づけ
 
@@ -10,18 +10,26 @@ Sigil の IDE（統合開発環境）**Atelier** のリポジトリです。普�
 
 役割は既存の IDE とは少し違います。
 
-- 人間に対しては、コードを書く場ではなく **仕様をレビューする場**（仕様の表示・仕様の差分・検証結果の確認）
+- 人間に対しては、**仕様を作成し、レビューする場**（仕様の確定・仕様の表示・仕様の差分・検証結果の確認）
 - AI に対しては **言語サーバー**（検査結果・補完・定義の参照などを、機械が使える形で返す窓口）
 
 ## 画面
 
-Atelier は仕様を読み取り専用で表示します。以下の画面は見本データで撮影しています。
+Atelier では設計室で仕様を確定し、検品室で実装側の仕様・差分・検証結果を確認できます。以下の画面は見本データで撮影しています。
 
 ### 親方の番とアトリエの家
 
 入口には承認待ち・判断待ちの仕様要約と、4階から地下1階までのフロアが並びます。「見本データ」の切り替えで案件が空のときの表示も確認できます。
 
 ![親方の番とアトリエの家](assets/ui-house.png)
+
+### 3階 設計室
+
+ワークスペースを選び、自由文で意図を書き、事前条件・事後条件・効果の欄を手入力で整えます。「確定前に確認」から見直し、必要に応じて編集に戻れます。「仕様を確定」で保存した内容は、右側の一覧から注文書・検品の受け入れ基準として参照できます。
+
+Web 検索・ファイル・画像・URL・動画・YouTube・SNS の出典と、仕様に反映した根拠メモを一緒に保存できます。材料は URL やファイル名などで指定します。HTTP(S) の出典は仕様の詳細から開けます。
+
+![3階 設計室](assets/ui-design.png)
 
 ### 1階 作業場
 
@@ -82,7 +90,7 @@ node src/server.mjs --allow-dir /path/to/sigil-project
 - `--port <port>`: 待ち受けポート（既定: `8080`）
 - `--sigil-bin <path>`: `sigil` 実行ファイルのパス（既定: `sigil`）
 
-### 提供 API（読み取り専用）
+### 提供 API
 
 - `GET /api/health` — サーバー状態と許可ワークスペース一覧を返す
 - `GET /api/spec-tree?workspace=<id>` — ワークスペース内の `.sigil` ファイルに対し `sigil spec --json` の出力（`format`, `module`, `items`）をそのまま保持した `SpecTree` DTO を返す
@@ -90,6 +98,14 @@ node src/server.mjs --allow-dir /path/to/sigil-project
 
 - `GET /api/snapshots?workspace=<id>` — 比較候補のディレクトリ（ワークスペース内、`.` を含む相対パス。深さ 3・200 件まで）を返す
 - `GET /api/spec-diff?workspace=<id>&a=<reldir>&b=<reldir>` — 2 つのスナップショットの仕様差分（`SpecDiff` DTO）を返す
+
+### 工房段 (ii) の仕様保存
+
+- `GET /api/workshop-specs?workspace=<id>` — 確定仕様の一覧（ID・件名・確定日時）
+- `GET /api/workshop-specs?workspace=<id>&id=<仕様ID>` — 確定仕様の内容と出典
+- `POST /api/workshop-specs?workspace=<id>` — `Content-Type: application/json` と `X-Atelier-Spec: confirm` で仕様を確定。本文は `{ title, intent, requires, ensures, effects, sources: [{ kind, reference, note }] }`。件名と事後条件、追加した材料の出典は必須。材料の種別は `web` / `file` / `image` / `url` / `video` / `youtube` / `sns`
+
+確定仕様はワークスペース直下の `.atelier-specs/` に、サーバーが生成した ID の JSON として 1 件ずつ保存します。仕様の確定には、このディレクトリへの書き込み権限が必要です。再起動後も同じワークスペースから参照できます。上限は 1 リクエスト 64 KiB・材料 20 件・ワークスペースごとに確定仕様 500 件です。
 
 ### 段2 仕様差分（ADR 0081 決定 1・ADR 0043 決定 2）
 
@@ -158,11 +174,13 @@ docker run --rm -p 127.0.0.1:8080:8080 -v /path/to/sigil-project:/workspace:ro s
 # 別の許可ディレクトリを使うとき: ... sigil-atelier-desk --allow-dir /workspace/sub
 ```
 
+Docker から仕様を確定する場合は、コンテナの `node` ユーザーが書き込める保存用ディレクトリを別途用意し、上の起動例に `-v /path/to/atelier-specs:/workspace/.atelier-specs:rw` を追加します。ソースを置く `/workspace` のマウントには `:ro` を指定します。
+
 ビルドと API・安全境界の確認は `scripts/docker-test.sh`（CI の `docker` ジョブで実行）。ビルド済みの `sigil` を使う場合は `--build-context localsigil=<sigil を含む dir> --build-arg SIGIL_SOURCE=localsigil` を渡す（glibc を揃えること）。
 
 ### 安全境界（ADR 0081 決定 3）
 
-- 起動時に `--allow-dir` で明示されたワークスペースのみを対象とし、読み取り専用（`GET` / `HEAD` のみ許可、それ以外は `405`）
+- 起動時に許可されたワークスペースのみを対象とする。書き込みは `POST /api/workshop-specs` の仕様確定に限り、その他の API は `GET` / `HEAD` のみ許可する
 - 絶対パス・`..`・NULL バイト・シンボリックリンクによる許可ディレクトリ外への脱出を `403` で拒否
 - ブラウザからの任意コマンド実行・`--trust-base` の追加や変更を一切許可しない（`sigil` に渡す引数は固定: `spec --json --root <ws> <file>` / `check --json --root <ws> <file>`）
 - スナップショットの指定も同じ検査（絶対パス・`..`・NULL バイト・バックスラッシュ・`.git` 等の除外ディレクトリ・シンボリックリンクによる脱出を `403`、存在しなければ `404`）を通す
@@ -186,4 +204,4 @@ npm test
 
 ## 現在の状態
 
-工房段 (i) を実装済みです。段1〜段3の仕様表示・仕様差分・検証結果は2階の検品室にあります。
+工房段 (ii) を実装済みです。3階の設計室で仕様を確定できます。段1〜段3の仕様表示・仕様差分・検証結果は2階の検品室にあります。

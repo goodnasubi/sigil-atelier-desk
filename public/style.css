@@ -559,3 +559,173 @@ body {
     grid-column: 2;
   }
 }
+
+.design-room {
+  max-width: 1260px;
+  margin: 0 auto;
+  padding: 1rem;
+}
+
+.design-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+  margin-top: 1rem;
+}
+
+.design-panel {
+  padding: 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+
+.design-panel h3 {
+  margin: 0 0 0.75rem;
+}
+
+.design-panel p, #design-orders span {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.design-panel p:empty {
+  display: none;
+}
+
+.design-panel fieldset {
+  min-inline-size: 0;
+}
+
+#design-fields {
+  display: grid;
+  gap: 1rem;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.design-panel label {
+  display: grid;
+  gap: 0.3rem;
+  font-weight: 600;
+  font-size: 0.875rem;
+}
+
+.design-panel input, .design-panel textarea, .design-panel select, .design-panel button {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.45rem 0.6rem;
+  min-width: 0;
+}
+
+.design-panel textarea {
+  resize: vertical;
+}
+
+.design-panel button {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.design-panel button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.design-panel button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.design-panel .design-primary {
+  background: var(--accent);
+  color: white;
+  border-color: var(--accent);
+}
+
+.design-contract, .design-source {
+  display: grid;
+  gap: 0.7rem;
+}
+
+.design-sources, .design-source {
+  margin: 0;
+  padding: 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.design-sources legend {
+  font-weight: 600;
+}
+
+.design-sources p {
+  margin-top: 0;
+}
+
+.design-source {
+  margin-bottom: 0.65rem;
+}
+
+.design-panel dl {
+  padding: 0.75rem;
+  margin: 1rem 0;
+  background: var(--bg);
+  border-radius: 8px;
+}
+
+.design-panel dt {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.design-panel dd {
+  margin: 0.25rem 0 0.75rem;
+  white-space: pre-wrap;
+}
+
+.design-panel dd:last-child {
+  margin-bottom: 0;
+}
+
+#design-orders {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+#design-orders li, .design-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+#design-orders li + li {
+  margin-top: 0.65rem;
+}
+
+#design-review {
+  width: min(42rem, calc(100% - 2rem));
+  max-height: calc(100% - 2rem);
+  color: var(--text);
+}
+
+#design-review::backdrop {
+  background: rgb(15 23 42 / 55%);
+}
+
+.design-actions {
+  justify-content: flex-end;
+}
+
+@media (max-width: 760px) {
+  .design-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
