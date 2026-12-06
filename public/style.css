@@ -65,12 +65,6 @@ body {
   border-radius: 999px;
 }
 
-.provisional-notice {
-  margin: 0.45rem 0 0;
-  font-size: 0.82rem;
-  color: var(--muted);
-}
-
 .controls {
   display: flex;
   align-items: center;
@@ -339,3 +333,229 @@ body {
 .check-note { color: #555; font-size: 0.9em; margin: 4px 0 0; }
 .check-counter { color: #8a3b00; margin: 4px 0 0; }
 .check-diag { margin: 4px 0 0; white-space: pre-wrap; }
+
+/* 工房の入口と各階の詳細 */
+.house-page {
+  --wood-line: #d9c4a7;
+  --paper: #fffaf1;
+  width: min(100% - 2rem, 66rem);
+  margin: 1.5rem auto 2rem;
+}
+
+.master-panel, .house-floors, .workshop-grid > section {
+  background: var(--paper);
+  border: 1px solid var(--wood-line);
+  border-radius: 12px;
+  padding: clamp(1rem, 3vw, 1.5rem);
+}
+
+.master-panel {
+  border-top: 4px solid #956039;
+}
+
+.master-heading, .floor-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.master-heading h2, .house-floors h2, .floor-heading h2, .workshop-grid h3 {
+  margin: 0;
+}
+
+.master-heading select {
+  padding: 0.35rem;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid #9e8367;
+  border-radius: 4px;
+}
+
+.queue-list, .apprentice-list, .job-list {
+  display: grid;
+  gap: 0.75rem;
+  margin: 1rem 0 0;
+  padding: 0;
+}
+
+.queue-list, .apprentice-list {
+  list-style: none;
+}
+
+.queue-list {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+}
+
+.queue-list li, .apprentice, .job-list li {
+  background: var(--surface);
+  border: 1px solid var(--wood-line);
+  border-radius: 8px;
+  padding: 0.75rem;
+}
+
+.queue-list h3, .queue-list p {
+  margin: 0.35rem 0 0;
+}
+
+.queue-empty {
+  background: #e8f4eb;
+  color: #22583b;
+  padding: 0.85rem;
+  border-radius: 6px;
+  margin-bottom: 0;
+}
+
+.house-floors {
+  display: grid;
+  gap: 0.4rem;
+  margin: 1rem auto 0;
+}
+
+.house-floors a {
+  display: grid;
+  grid-template-columns: 4.5rem 5rem 1fr;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.75rem;
+  border: 1px solid var(--wood-line);
+  border-left: 5px solid #956039;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.house-floors a:last-child {
+  border-left-color: #555367;
+}
+
+.house-floors a:hover, .house-floors a:focus-visible {
+  background: #f7e9d7;
+}
+
+.house-floors a span {
+  font-size: 0.87rem;
+  color: var(--muted);
+}
+
+.floor-heading, .inspection-controls {
+  padding: 0.75rem 1.25rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.floor-heading {
+  justify-content: flex-start;
+}
+
+.floor-heading a {
+  color: var(--accent);
+  padding: 0.5rem 0;
+}
+
+.floor-plan {
+  margin: 1.5rem 1.25rem;
+}
+
+.inspection-controls .controls, .mode-tabs {
+  flex-wrap: wrap;
+}
+
+.check-mode .spec-only {
+  display: none;
+}
+
+.workshop-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+
+.fixture-note {
+  color: var(--muted);
+}
+
+.apprentice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+  border-left: 4px solid var(--family-color);
+}
+
+.pixel-portrait {
+  width: 72px;
+  height: 60px;
+  image-rendering: pixelated;
+  background: #f7efdf;
+  border-radius: 6px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .apprentice.working .pixel-portrait {
+    animation: apprentice-step 0.9s steps(2, end) 4;
+  }
+}
+
+@keyframes apprentice-step {
+  50% { transform: translateY(-3px); }
+}
+
+.family {
+  display: block;
+  color: var(--family-color);
+  font-weight: 600;
+}
+
+.job-list {
+  list-style-position: inside;
+}
+
+.job-list strong, .job-apprentice {
+  display: block;
+  margin-top: 0.25rem;
+}
+
+.job-apprentice {
+  color: var(--muted);
+}
+
+.work-status {
+  display: inline-block;
+  padding: 0.2rem 0.5rem;
+  border-radius: 6px;
+  background: #f6e7cf;
+  color: #71401a;
+  font-size: 0.82rem;
+  font-weight: 650;
+}
+
+.work-status.working {
+  background: #e4f3e8;
+  color: #22583b;
+}
+
+.work-status.blocked {
+  background: #fae8e2;
+  color: #8a301f;
+}
+
+.work-status.waiting {
+  background: #ececf4;
+  color: #48456b;
+}
+
+@media (max-width: 520px) {
+  .house-floors a {
+    grid-template-columns: 4rem 1fr;
+    gap: 0.25rem 0.65rem;
+  }
+
+  .house-floors a span:last-child {
+    grid-column: 2;
+  }
+}
