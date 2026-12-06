@@ -226,3 +226,20 @@ test('検査中のソース変更と、走査が除外するディレクトリ�
   r = await get('/api/check-result?workspace=ws-0&path=target%2Fa.sigil');
   assert.equal(r.stale, true);
 });
+
+test('走査が除外するディレクトリ内の対象にも走査上限を適用する', async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'atelier-check-'));
+  const ws = path.join(base, 'ws');
+  fs.mkdirSync(path.join(ws, 'target'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'target', 'a.sigil'), '12345', 'utf8');
+  const srv = await start({ allowDirs: [ws], sigilBin: dummyCheckBin(base, path.join(base, 'args.log')), maxTotalBytes: 4 });
+  t.after(async () => {
+    await srv.close();
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+  for (const ep of ['check-result', 'check-run']) {
+    const res = await fetch(`${srv.base}/api/${ep}?workspace=ws-0&path=target%2Fa.sigil`);
+    assert.equal(res.status, 422);
+    assert.equal((await res.json()).error.code, 'SNAPSHOT_SCAN_TRUNCATED');
+  }
+});

@@ -456,10 +456,19 @@ export function createAppServer({
                 'SNAPSHOT_SCAN_TRUNCATED',
               );
             }
-            const files = scan.files.some((f) => f.absPath === resolved.absPath)
-              ? scan.files
-              : [...scan.files, { relPath: resolved.relPath, absPath: resolved.absPath }];
-            return fingerprintFiles(files);
+            if (scan.files.some((f) => f.absPath === resolved.absPath)) {
+              return fingerprintFiles(scan.files);
+            }
+            // 追加する対象にも走査と同じ上限（ファイル数・総バイト数）を適用する。読む前にサイズで判定する
+            const extraBytes = fs.statSync(resolved.absPath).size;
+            if (scan.files.length + 1 > maxFiles || scan.totalBytes + extraBytes > maxTotalBytes) {
+              throw new HttpError(
+                422,
+                '走査上限に達したため、陳腐化を判定できません: 除外ディレクトリ内の対象を加えると上限を超えます',
+                'SNAPSHOT_SCAN_TRUNCATED',
+              );
+            }
+            return fingerprintFiles([...scan.files, { relPath: resolved.relPath, absPath: resolved.absPath }]);
           };
           const fingerprint = computeFingerprint();
           const key = `${ws.id}\0${resolved.relPath}`;

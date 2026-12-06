@@ -257,8 +257,10 @@ function renderCheckResult(result) {
     head.appendChild(createEl('span', 'check-note', `前回の結果: ${result.previous_status}`));
   }
   row.appendChild(head);
-  if (result.kind === 'TypeCheck' && result.status === 'Passed') {
-    row.appendChild(createEl('p', 'check-note', '型と効果の検査に合格しました。契約が証明されたことは意味しません。'));
+  if (result.status === 'Passed' && result.kind !== 'ContractVerification') {
+    // この種類の検査だけについて述べる（もう一方の結果とは独立。契約の証明でもない）
+    const what = result.kind === 'EffectCheck' ? '効果' : '型';
+    row.appendChild(createEl('p', 'check-note', `${what}の検査に合格しました。契約が証明されたことは意味しません。`));
   }
   if (result.reason) {
     row.appendChild(createEl('p', 'check-note', result.reason));
