@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -33,6 +34,15 @@ import {
   presentCheck,
   runSigilCheck,
 } from './check-result.mjs';
+import { ArchiveStore } from './archive.mjs';
+import { ApprenticeManager, createDefaultAdapters } from './apprentice-runner.mjs';
+import {
+  WorkshopCoordinator,
+  readJsonBody,
+  verifyCoordinatorAuth,
+  verifyMasterActionHeaders,
+} from './coordinator.mjs';
+import { GUARDRAIL_DECISIONS } from './guardrail.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -146,7 +156,7 @@ export function parseCliArgs(argv) {
 }
 
 /**
- * 工房段 (ii) の先行原型HTTP サーバーを生成する。
+ * 工房段 (iii-b) の HTTP サーバーを生成する。
  */
 export function createAppServer({
   allowDirs = [],
@@ -156,10 +166,81 @@ export function createAppServer({
   maxResponseBytes = MAX_RESPONSE_BYTES,
   maxFiles = MAX_SIGIL_FILES,
   maxTotalBytes = MAX_SCAN_TOTAL_BYTES,
+  archiveBaseDir,
+  archiveMaxBytes,
+  archiveSegmentBytes,
+  execMaxOutputBytes,
+  archiveRetentionDays,
+  adapters,
+  maxConcurrentApprentices,
+  killGraceMs,
+  coordinatorToken,
 } = {}) {
   const registry = new WorkspaceRegistry(allowDirs);
   const limiter = new ConcurrencyLimiter(maxConcurrent);
   const checkStore = new CheckStore();
+  const token = coordinatorToken || crypto.randomBytes(32).toString('hex');
+
+  const archiveStore = new ArchiveStore({
+    ...(archiveBaseDir !== undefined ? { baseDir: archiveBaseDir } : {}),
+    ...(archiveMaxBytes !== undefined ? { maxTotalBytes: archiveMaxBytes } : {}),
+    ...(archiveSegmentBytes !== undefined ? { maxSegmentBytes: archiveSegmentBytes } : {}),
+    ...(execMaxOutputBytes !== undefined ? { maxExecOutputBytes: execMaxOutputBytes } : {}),
+    ...(archiveRetentionDays !== undefined ? { retentionDays: archiveRetentionDays } : {}),
+  });
+
+  for (const ws of registry.workspaces) {
+    archiveStore.verifyWorkspaceOnStartup(ws.rootReal);
+  }
+
+  let coordinator = null;
+  const apprenticeManager = new ApprenticeManager({
+    archiveStore,
+    adapters: adapters || createDefaultAdapters(),
+    ...(maxConcurrentApprentices !== undefined ? { maxConcurrent: maxConcurrentApprentices } : {}),
+    ...(killGraceMs !== undefined ? { killGraceMs } : {}),
+    onCoordinatorEvent: (eventName, data) => {
+      coordinator?.emitEvent(eventName, data);
+    },
+  });
+
+  coordinator = new WorkshopCoordinator({
+    registry,
+    archiveStore,
+    apprenticeManager,
+  });
+
+  const seatStreamRe = /^\/api\/workshop\/seats\/([^/]+)\/stream$/;
+  const workshopSeatStopRe = /^\/api\/workshop\/seats\/([^/]+)\/stop$/;
+  const coordinatorInstStatusRe = /^\/api\/coordinator\/instructions\/([^/]+)\/status$/;
+  const coordinatorSeatStopRe = /^\/api\/coordinator\/seats\/([^/]+)\/stop$/;
+
+  function allowedMethodsFor(pathname) {
+    if (pathname === '/api/workshop-specs' || pathname === '/api/workshop/instructions') {
+      return ['GET', 'HEAD', 'POST'];
+    }
+    if (
+      pathname === '/api/workshop/decisions' ||
+      workshopSeatStopRe.test(pathname) ||
+      pathname === '/api/coordinator/records' ||
+      pathname === '/api/coordinator/guardrail/evaluate' ||
+      pathname === '/api/coordinator/seats/spawn' ||
+      coordinatorInstStatusRe.test(pathname) ||
+      coordinatorSeatStopRe.test(pathname)
+    ) {
+      return ['POST'];
+    }
+    if (
+      pathname === '/api/archive/records' ||
+      pathname === '/api/archive/verify' ||
+      seatStreamRe.test(pathname) ||
+      pathname === '/api/coordinator/events' ||
+      pathname === '/api/workshop/seats'
+    ) {
+      return ['GET', 'HEAD'];
+    }
+    return ['GET', 'HEAD'];
+  }
 
   const server = http.createServer(async (req, res) => {
     const method = (req.method || 'GET').toUpperCase();
@@ -180,8 +261,9 @@ export function createAppServer({
 
     const pathname = url.pathname;
     const workshopRoute = pathname === '/api/workshop-specs';
+    const allowedMethods = allowedMethodsFor(pathname);
 
-    if (method !== 'GET' && method !== 'HEAD' && !(method === 'POST' && workshopRoute)) {
+    if (!allowedMethods.includes(method)) {
       const body = JSON.stringify({
         error: {
           code: 'METHOD_NOT_ALLOWED',
@@ -190,7 +272,7 @@ export function createAppServer({
       });
       res.writeHead(405, {
         ...SECURITY_HEADERS,
-        Allow: workshopRoute ? 'GET, HEAD, POST' : 'GET, HEAD',
+        Allow: allowedMethods.join(', '),
         'Content-Type': 'application/json; charset=utf-8',
         'Content-Length': Buffer.byteLength(body, 'utf8'),
       });
@@ -198,8 +280,162 @@ export function createAppServer({
       return;
     }
 
-
     try {
+      // ── 司令塔向けエンドポイント（/api/coordinator/*: Bearer 認証必須） ──
+      if (pathname.startsWith('/api/coordinator/')) {
+        verifyCoordinatorAuth(req, token);
+
+        if (pathname === '/api/coordinator/events' && method === 'GET') {
+          coordinator.attachCoordinatorEvents(req, res);
+          return;
+        }
+
+        const statusMatch = coordinatorInstStatusRe.exec(pathname);
+        if (statusMatch && method === 'POST') {
+          const body = await readJsonBody(req);
+          const updated = coordinator.updateInstructionStatus(decodeURIComponent(statusMatch[1]), body);
+          sendJson(res, 200, updated, { maxResponseBytes });
+          return;
+        }
+
+        if (pathname === '/api/coordinator/guardrail/evaluate' && method === 'POST') {
+          const body = await readJsonBody(req);
+          const evaluation = coordinator.evaluateOperation({
+            workspaceId: body.workspaceId,
+            instructionId: body.instructionId ?? null,
+            operation: body.operation,
+            summary: body.summary ?? null,
+            approvalId: body.approvalId ?? null,
+          });
+          const statusCode = evaluation.decision === GUARDRAIL_DECISIONS.AWAITING_MASTER ? 202 : 200;
+          sendJson(res, statusCode, evaluation, { maxResponseBytes });
+          return;
+        }
+
+        if (pathname === '/api/coordinator/records' && method === 'POST') {
+          const body = await readJsonBody(req);
+          const record = coordinator.appendCoordinatorRecord(body);
+          sendJson(res, 201, record, { maxResponseBytes });
+          return;
+        }
+
+        if (pathname === '/api/coordinator/seats/spawn' && method === 'POST') {
+          const body = await readJsonBody(req);
+          const ws = coordinator.resolveWorkspaceStrict(body.workspaceId);
+          if (body.operation !== undefined) {
+            const evalResult = coordinator.evaluateOperation({
+              workspaceId: ws.id,
+              instructionId: body.instructionId ?? null,
+              operation: body.operation,
+              summary: body.summary ?? null,
+              approvalId: body.approvalId ?? null,
+            });
+            if (evalResult.decision === GUARDRAIL_DECISIONS.AWAITING_MASTER) {
+              sendJson(res, 202, evalResult, { maxResponseBytes });
+              return;
+            }
+          }
+          const seat = apprenticeManager.spawnSeat({
+            adapterId: body.adapterId,
+            workspace: ws,
+            instructionId: body.instructionId ?? null,
+            lane: body.lane ?? null,
+            taskPrompt: body.taskPrompt,
+            characterId: body.characterId,
+            timeoutMs: body.timeoutMs,
+          });
+          sendJson(res, 201, seat, { maxResponseBytes });
+          return;
+        }
+
+        const stopMatch = coordinatorSeatStopRe.exec(pathname);
+        if (stopMatch && method === 'POST') {
+          const seat = apprenticeManager.stopSeat(decodeURIComponent(stopMatch[1]), {
+            reason: 'coordinator_stop',
+            forcedStop: true,
+          });
+          sendJson(res, 200, seat, { maxResponseBytes });
+          return;
+        }
+
+        sendJson(
+          res,
+          404,
+          { error: { code: 'NOT_FOUND', message: '指定されたエンドポイントは存在しません' } },
+          { isHead, maxResponseBytes },
+        );
+        return;
+      }
+
+      // ── 地下 1 階「記録庫」閲覧 API（読み取り専用） ──
+      if (pathname === '/api/archive/records') {
+        const ws = coordinator.resolveWorkspaceStrict(url.searchParams.get('workspace'));
+        const result = archiveStore.query(ws.rootReal, {
+          runId: url.searchParams.get('runId') || undefined,
+          seatId: url.searchParams.get('seatId') || undefined,
+          kind: url.searchParams.get('kind') || undefined,
+          from: url.searchParams.get('from') || undefined,
+          to: url.searchParams.get('to') || undefined,
+          cursor: url.searchParams.get('cursor') || undefined,
+          limit: url.searchParams.get('limit') || undefined,
+        });
+        sendJson(res, 200, result, { isHead, maxResponseBytes });
+        return;
+      }
+
+      if (pathname === '/api/archive/verify') {
+        const ws = coordinator.resolveWorkspaceStrict(url.searchParams.get('workspace'));
+        const result = archiveStore.verify(ws.rootReal);
+        sendJson(res, 200, result, { isHead, maxResponseBytes });
+        return;
+      }
+
+      // ── 親方 UI 向け工房 API（/api/workshop/*） ──
+      if (pathname === '/api/workshop/instructions') {
+        if (method === 'POST') {
+          verifyMasterActionHeaders(req);
+          const body = await readJsonBody(req);
+          const instruction = coordinator.createInstruction(body);
+          sendJson(res, 201, instruction, { maxResponseBytes });
+          return;
+        }
+        const instructions = coordinator.listInstructions(url.searchParams.get('workspace'));
+        sendJson(res, 200, { instructions }, { isHead, maxResponseBytes });
+        return;
+      }
+
+      if (pathname === '/api/workshop/decisions' && method === 'POST') {
+        verifyMasterActionHeaders(req);
+        const body = await readJsonBody(req);
+        const decision = coordinator.recordMasterDecision(body);
+        sendJson(res, 200, decision, { maxResponseBytes });
+        return;
+      }
+
+      if (pathname === '/api/workshop/seats') {
+        const ws = coordinator.resolveWorkspaceStrict(url.searchParams.get('workspace'));
+        sendJson(res, 200, { seats: apprenticeManager.listSeats(ws.id) }, { isHead, maxResponseBytes });
+        return;
+      }
+
+      const streamMatch = seatStreamRe.exec(pathname);
+      if (streamMatch && method === 'GET') {
+        apprenticeManager.attachSeatStream(decodeURIComponent(streamMatch[1]), req, res);
+        return;
+      }
+
+      const workshopStopMatch = workshopSeatStopRe.exec(pathname);
+      if (workshopStopMatch && method === 'POST') {
+        verifyMasterActionHeaders(req);
+        const seatId = decodeURIComponent(workshopStopMatch[1]);
+        const seat = apprenticeManager.stopSeat(seatId, {
+          reason: 'master_stop',
+          forcedStop: true,
+        });
+        sendJson(res, 200, seat, { maxResponseBytes });
+        return;
+      }
+
       if (workshopRoute) {
         const ws = registry.get(url.searchParams.get('workspace'));
         const id = url.searchParams.get('id');
@@ -594,6 +830,23 @@ export function createAppServer({
         { isHead, maxResponseBytes },
       );
     }
+  });
+
+  server.coordinatorToken = token;
+  server.archiveStore = archiveStore;
+  server.apprenticeManager = apprenticeManager;
+  server.coordinator = coordinator;
+
+  server.on('close', () => {
+    apprenticeManager.stopAll();
+    for (const res of coordinator.sseClients) {
+      try {
+        res.end();
+      } catch {
+        // ignore
+      }
+    }
+    coordinator.sseClients.clear();
   });
 
   return server;
