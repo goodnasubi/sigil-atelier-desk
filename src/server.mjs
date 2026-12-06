@@ -18,6 +18,15 @@ import {
 } from './security.mjs';
 import { diffSnapshots } from './spec-diff.mjs';
 import { runSigilSpec } from './sigil-runner.mjs';
+import {
+  CHECK_KINDS,
+  CHECK_STATUSES,
+  CheckStore,
+  buildCheckResults,
+  fingerprintFiles,
+  presentCheck,
+  runSigilCheck,
+} from './check-result.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -130,7 +139,7 @@ export function parseCliArgs(argv) {
 }
 
 /**
- * 読み取り専用の先行原型（段1 仕様表示＋段2 仕様差分）HTTP サーバーを生成する。
+ * 読み取り専用の先行原型（段1 仕様表示＋段2 仕様差分＋段3 検証結果）HTTP サーバーを生成する。
  */
 export function createAppServer({
   allowDirs = [],
@@ -143,6 +152,7 @@ export function createAppServer({
 } = {}) {
   const registry = new WorkspaceRegistry(allowDirs);
   const limiter = new ConcurrencyLimiter(maxConcurrent);
+  const checkStore = new CheckStore();
 
   const server = http.createServer(async (req, res) => {
     const method = (req.method || 'GET').toUpperCase();
@@ -188,9 +198,9 @@ export function createAppServer({
           200,
           {
             status: 'ok',
-            stage: 'stage-2-prototype',
+            stage: 'stage-3-prototype',
             provisional: true,
-            note: '段2 先行原型（暫定構成: 仕様表示＋仕様差分）。段4 で ADR 0043 正本の Sigil 製構成へ移行します。',
+            note: '段3 先行原型（暫定構成: 仕様表示＋仕様差分＋検証結果）。段4 で ADR 0043 正本の Sigil 製構成へ移行します。',
             workspaces: registry.listPublic(),
             limits: {
               maxConcurrent,
@@ -429,6 +439,61 @@ export function createAppServer({
         return;
       }
 
+      if (pathname === '/api/check-result' || pathname === '/api/check-run') {
+        const ws = registry.get(url.searchParams.get('workspace'));
+        const resolved = resolveSafeSigilPath(ws.rootReal, url.searchParams.get('path'));
+        const run = pathname === '/api/check-run';
+        const release = limiter.acquireOrThrow();
+        try {
+          // 指紋は許可ワークスペース内の全 .sigil から作る（`use` の先の変更でも陳腐化を検出するため）
+          const scan = scanWorkspaceSigilFiles(ws.rootReal, { maxFiles, maxTotalBytes });
+          if (scan.truncated) {
+            throw new HttpError(
+              422,
+              `走査上限に達したため、陳腐化を判定できません: ${scan.truncateReason}`,
+              'SNAPSHOT_SCAN_TRUNCATED',
+            );
+          }
+          const fingerprint = fingerprintFiles(scan.files);
+          const key = `${ws.id}\0${resolved.relPath}`;
+          if (run) {
+            // 検査は sigil check --json の実行だけ。--trust-base は付けず、ワークスペースへは何も書かない
+            const checkJson = await runSigilCheck({
+              sigilBin,
+              rootDir: ws.rootReal,
+              absFilePath: resolved.absPath,
+              timeoutMs,
+              maxBuffer: maxResponseBytes,
+            });
+            const timestamp = new Date().toISOString();
+            checkStore.set(key, {
+              fingerprint,
+              ok: checkJson.ok,
+              timestamp,
+              results: buildCheckResults(checkJson, { timestamp }),
+            });
+          }
+          const view = presentCheck({ stored: checkStore.get(key), currentFingerprint: fingerprint });
+          sendJson(
+            res,
+            200,
+            {
+              provisional: true,
+              stage: 'stage-3-prototype',
+              workspace: { id: ws.id, name: ws.name },
+              path: resolved.relPath,
+              check_kinds: CHECK_KINDS,
+              check_statuses: CHECK_STATUSES,
+              ...view,
+            },
+            { isHead, maxResponseBytes },
+          );
+        } finally {
+          release();
+        }
+        return;
+      }
+
       if (pathname === '/api/spec') {
         const ws = registry.get(url.searchParams.get('workspace'));
         const rawPath = url.searchParams.get('path');
@@ -493,7 +558,7 @@ export function createAppServer({
 }
 
 function printUsage() {
-  console.log(`Sigil Atelier 先行原型（段1 仕様表示＋段2 仕様差分・暫定構成・読み取り専用）
+  console.log(`Sigil Atelier 先行原型（段1 仕様表示＋段2 仕様差分＋段3 検証結果・暫定構成・読み取り専用）
 
 使い方:
   node src/server.mjs [オプション]
@@ -521,7 +586,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     server.listen(args.port, args.host, () => {
       const addr = server.address();
       const boundPort = typeof addr === 'object' && addr ? addr.port : args.port;
-      console.log(`Sigil Atelier 先行原型（段2 まで・暫定構成）を起動しました: http://${args.host}:${boundPort}`);
+      console.log(`Sigil Atelier 先行原型（段3 まで・暫定構成）を起動しました: http://${args.host}:${boundPort}`);
     });
   } catch (err) {
     console.error(`起動エラー: ${err instanceof Error ? err.message : String(err)}`);

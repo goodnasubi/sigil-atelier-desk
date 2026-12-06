@@ -14,3 +14,11 @@ jobs:
         with:
           node-version: 22
       - run: npm test
+
+  docker:
+    # sigil をピン留めした版からビルドしたイメージを起動し、health・spec・diff・check API と安全境界を確かめる
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/docker-test.sh
