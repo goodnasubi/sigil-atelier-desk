@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Sigil Atelier — 仕様表示（段1 先行原型）</title>
+    <title>Sigil Atelier — 仕様表示・仕様差分（先行原型）</title>
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
@@ -11,7 +11,7 @@
       <div class="header-top">
         <div class="brand">
           <h1>Sigil Atelier</h1>
-          <span class="badge-provisional">段1 先行原型（暫定構成・読み取り専用）</span>
+          <span class="badge-provisional">段2 先行原型（暫定構成・読み取り専用）</span>
         </div>
         <div class="controls">
           <label for="workspace-select">ワークスペース:</label>
@@ -19,8 +19,12 @@
           <button id="reload-btn" type="button">再読込</button>
         </div>
       </div>
+      <nav class="mode-tabs" aria-label="画面の切り替え">
+        <button id="tab-spec" class="mode-tab active" type="button" aria-pressed="true">仕様表示</button>
+        <button id="tab-diff" class="mode-tab" type="button" aria-pressed="false">仕様差分</button>
+      </nav>
       <p class="provisional-notice">
-        本画面は ADR 0081 決定 1 に基づく段1 の薄い先行原型（Node.js 暫定構成）です。段4 で ADR 0043 正本の Sigil 製構成へ移行します。
+        本画面は ADR 0081 決定 1 に基づく段1（仕様表示）・段2（仕様差分）の薄い先行原型（Node.js 暫定構成）です。段4 で ADR 0043 正本の Sigil 製構成へ移行します。
       </p>
     </header>
 
@@ -44,6 +48,21 @@
           <p class="placeholder">左のツリーからモジュールを選択してください。</p>
         </div>
       </section>
+    </main>
+
+    <main id="diff-layout" class="diff-layout hidden">
+      <section class="diff-controls" aria-label="比較するスナップショットの指定">
+        <label for="snapshot-a">スナップショット A（変更前）:</label>
+        <select id="snapshot-a" aria-label="スナップショット A"></select>
+        <label for="snapshot-b">スナップショット B（変更後）:</label>
+        <select id="snapshot-b" aria-label="スナップショット B"></select>
+        <button id="diff-btn" type="button">比較</button>
+      </section>
+      <div id="diff-banner" class="status-banner hidden"></div>
+      <div id="diff-summary" class="diff-summary"></div>
+      <div id="diff-container" class="diff-container">
+        <p class="placeholder">比較する 2 つのディレクトリ（スナップショット）を選び、「比較」を押してください。</p>
+      </div>
     </main>
 
     <script type="module" src="/app.js"></script>

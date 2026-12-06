@@ -11,9 +11,12 @@ import {
   MAX_SCAN_TOTAL_BYTES,
   MAX_SIGIL_FILES,
   WorkspaceRegistry,
+  listWorkspaceDirs,
   resolveSafeSigilPath,
+  resolveSafeSnapshotDir,
   scanWorkspaceSigilFiles,
 } from './security.mjs';
+import { diffSnapshots } from './spec-diff.mjs';
 import { runSigilSpec } from './sigil-runner.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -127,7 +130,7 @@ export function parseCliArgs(argv) {
 }
 
 /**
- * 読み取り専用の段1 先行原型 HTTP サーバーを生成する。
+ * 読み取り専用の先行原型（段1 仕様表示＋段2 仕様差分）HTTP サーバーを生成する。
  */
 export function createAppServer({
   allowDirs = [],
@@ -185,9 +188,9 @@ export function createAppServer({
           200,
           {
             status: 'ok',
-            stage: 'stage-1-prototype',
+            stage: 'stage-2-prototype',
             provisional: true,
-            note: '段1 先行原型（暫定構成）。段4 で ADR 0043 正本の Sigil 製構成へ移行します。',
+            note: '段2 先行原型（暫定構成: 仕様表示＋仕様差分）。段4 で ADR 0043 正本の Sigil 製構成へ移行します。',
             workspaces: registry.listPublic(),
             limits: {
               maxConcurrent,
@@ -292,6 +295,104 @@ export function createAppServer({
         return;
       }
 
+      if (pathname === '/api/snapshots') {
+        const ws = registry.get(url.searchParams.get('workspace'));
+        const listing = listWorkspaceDirs(ws.rootReal);
+        sendJson(
+          res,
+          200,
+          {
+            provisional: true,
+            stage: 'stage-2-prototype',
+            workspace: { id: ws.id, name: ws.name },
+            truncated: listing.truncated,
+            snapshots: listing.dirs,
+          },
+          { isHead, maxResponseBytes },
+        );
+        return;
+      }
+
+      if (pathname === '/api/spec-diff') {
+        const ws = registry.get(url.searchParams.get('workspace'));
+        const snapA = resolveSafeSnapshotDir(ws.rootReal, url.searchParams.get('a'));
+        const snapB = resolveSafeSnapshotDir(ws.rootReal, url.searchParams.get('b'));
+        const release = limiter.acquireOrThrow();
+        try {
+          const deadline = Date.now() + timeoutMs;
+          const maxResponseMiB = Math.floor(maxResponseBytes / (1024 * 1024));
+
+          const collect = async (snap) => {
+            const scan = scanWorkspaceSigilFiles(snap.absPath, { maxFiles, maxTotalBytes });
+            const modules = [];
+            for (const file of scan.files) {
+              const remainingMs = deadline - Date.now();
+              if (remainingMs <= 0) {
+                throw new HttpError(
+                  504,
+                  `sigil spec の実行がタイムアウトしました（上限 ${Math.floor(timeoutMs / 1000)} 秒）`,
+                  'ANALYSIS_TIMEOUT',
+                );
+              }
+              try {
+                const spec = await runSigilSpec({
+                  sigilBin,
+                  rootDir: snap.absPath,
+                  absFilePath: file.absPath,
+                  timeoutMs: remainingMs,
+                  maxBuffer: maxResponseBytes,
+                });
+                modules.push({ path: file.relPath, ok: true, spec });
+              } catch (err) {
+                if (err instanceof HttpError && (err.statusCode === 504 || err.statusCode === 413)) {
+                  throw err;
+                }
+                modules.push({
+                  path: file.relPath,
+                  ok: false,
+                  error: err instanceof Error ? err.message : String(err),
+                });
+              }
+            }
+            return {
+              modules,
+              info: {
+                path: snap.relPath,
+                total_files: scan.files.length,
+                total_bytes: scan.totalBytes,
+                truncated: scan.truncated,
+                truncate_reason: scan.truncateReason,
+              },
+            };
+          };
+
+          // 並行解析数の上限を守るため、2 つのスナップショットは順に解析する（1 リクエスト = 同時 1 プロセス）
+          const resultA = await collect(snapA);
+          const resultB = await collect(snapB);
+          const diff = diffSnapshots(resultA.modules, resultB.modules);
+
+          const payload = {
+            provisional: true,
+            stage: 'stage-2-prototype',
+            workspace: { id: ws.id, name: ws.name },
+            snapshot_a: resultA.info,
+            snapshot_b: resultB.info,
+            ...diff,
+          };
+          if (Buffer.byteLength(JSON.stringify(payload), 'utf8') > maxResponseBytes) {
+            throw new HttpError(
+              413,
+              `JSON レスポンスサイズが上限（${maxResponseMiB} MiB）を超過しました`,
+              'RESPONSE_TOO_LARGE',
+            );
+          }
+          sendJson(res, 200, payload, { isHead, maxResponseBytes });
+        } finally {
+          release();
+        }
+        return;
+      }
+
       if (pathname === '/api/spec') {
         const ws = registry.get(url.searchParams.get('workspace'));
         const rawPath = url.searchParams.get('path');
@@ -356,7 +457,7 @@ export function createAppServer({
 }
 
 function printUsage() {
-  console.log(`Sigil Atelier 段1 先行原型（暫定構成・読み取り専用）
+  console.log(`Sigil Atelier 先行原型（段1 仕様表示＋段2 仕様差分・暫定構成・読み取り専用）
 
 使い方:
   node src/server.mjs [オプション]
@@ -384,7 +485,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     server.listen(args.port, args.host, () => {
       const addr = server.address();
       const boundPort = typeof addr === 'object' && addr ? addr.port : args.port;
-      console.log(`Sigil Atelier 段1 先行原型（暫定構成）を起動しました: http://${args.host}:${boundPort}`);
+      console.log(`Sigil Atelier 先行原型（段2 まで・暫定構成）を起動しました: http://${args.host}:${boundPort}`);
     });
   } catch (err) {
     console.error(`起動エラー: ${err instanceof Error ? err.message : String(err)}`);

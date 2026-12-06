@@ -144,6 +144,118 @@ export function resolveSafeSigilPath(workspaceRootReal, rawRelPath) {
 }
 
 /**
+ * スナップショット（比較対象ディレクトリ）の相対パスを検証し、許可ディレクトリ配下の実体ディレクトリを返す。
+ * `.`（ワークスペース直下）だけは許可する。絶対パス・`..`・NULL バイト・バックスラッシュ・
+ * シンボリックリンクによる許可ディレクトリ外への脱出は 403 で拒否する。
+ */
+export function resolveSafeSnapshotDir(workspaceRootReal, rawRelPath) {
+  if (typeof rawRelPath !== 'string' || rawRelPath.length === 0) {
+    throw new HttpError(403, 'スナップショットのパスが指定されていません', 'INVALID_PATH');
+  }
+  if (rawRelPath.includes('\0')) {
+    throw new HttpError(403, 'NULL バイトを含むパスは許可されていません', 'INVALID_PATH');
+  }
+  if (rawRelPath.includes('\\')) {
+    throw new HttpError(403, 'バックスラッシュを含むパスは許可されていません', 'INVALID_PATH');
+  }
+  if (rawRelPath.startsWith('/') || path.isAbsolute(rawRelPath) || /^[a-zA-Z]:/.test(rawRelPath)) {
+    throw new HttpError(403, '絶対パスは許可されていません', 'ABSOLUTE_PATH_FORBIDDEN');
+  }
+
+  const segments = rawRelPath === '.' ? [] : rawRelPath.split('/');
+  for (const seg of segments) {
+    if (seg === '' || seg === '.' || seg === '..') {
+      throw new HttpError(403, '不正なパスセグメントが含まれています', 'PATH_TRAVERSAL_FORBIDDEN');
+    }
+  }
+  if (segments.some((seg) => EXCLUDED_DIRS.has(seg))) {
+    throw new HttpError(403, '除外対象のディレクトリはスナップショットにできません', 'EXCLUDED_DIR_FORBIDDEN');
+  }
+
+  const candidatePath = path.resolve(workspaceRootReal, ...segments);
+  if (!isWithinRoot(workspaceRootReal, candidatePath)) {
+    throw new HttpError(403, '許可ディレクトリ外のパスは参照できません', 'OUTSIDE_WORKSPACE');
+  }
+
+  let realPath;
+  try {
+    realPath = fs.realpathSync(candidatePath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      throw new HttpError(404, `ディレクトリが見つかりません: ${rawRelPath}`, 'SNAPSHOT_NOT_FOUND');
+    }
+    throw new HttpError(403, 'パスを解決できませんでした', 'PATH_RESOLVE_FORBIDDEN');
+  }
+
+  if (!isWithinRoot(workspaceRootReal, realPath)) {
+    throw new HttpError(403, 'シンボリックリンクによる許可ディレクトリ外の参照は禁止されています', 'SYMLINK_ESCAPE_FORBIDDEN');
+  }
+
+  if (!fs.statSync(realPath).isDirectory()) {
+    throw new HttpError(403, 'ディレクトリ以外はスナップショットにできません', 'NOT_A_DIRECTORY');
+  }
+
+  return {
+    absPath: realPath,
+    relPath: segments.length === 0 ? '.' : segments.join('/'),
+  };
+}
+
+/**
+ * スナップショット候補のディレクトリ一覧（許可ワークスペース内、`.` を含む相対パス）。
+ * 深さ 3・200 件まで。`.git` / `target` / `node_modules` と、許可範囲外を指すシンボリックリンクは除く。
+ */
+export function listWorkspaceDirs(workspaceRootReal, { maxDepth = 3, maxEntries = 200 } = {}) {
+  const dirs = ['.'];
+  const visited = new Set([workspaceRootReal]);
+  let truncated = false;
+
+  function walk(currentRealDir, relPrefix, depth) {
+    if (depth >= maxDepth || truncated) {
+      return;
+    }
+    let entries;
+    try {
+      entries = fs.readdirSync(currentRealDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (truncated) {
+        return;
+      }
+      if (EXCLUDED_DIRS.has(entry.name)) {
+        continue;
+      }
+      let realPath;
+      try {
+        realPath = fs.realpathSync(path.join(currentRealDir, entry.name));
+        if (!isWithinRoot(workspaceRootReal, realPath) || !fs.statSync(realPath).isDirectory()) {
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      if (visited.has(realPath)) {
+        continue;
+      }
+      visited.add(realPath);
+      if (dirs.length >= maxEntries) {
+        truncated = true;
+        return;
+      }
+      const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      dirs.push(relPath);
+      walk(realPath, relPath, depth + 1);
+    }
+  }
+
+  walk(workspaceRootReal, '', 0);
+  return { dirs, truncated };
+}
+
+/**
  * 許可ワークスペース内の `.sigil` ファイルを走査する。
  * 上限: 1,000 ファイル / 総サイズ 50 MiB。`.git` / `target` / `node_modules` は除外。
  */
