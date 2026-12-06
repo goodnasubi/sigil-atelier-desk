@@ -77,7 +77,7 @@
     - `schemaVersion`: `1`
     - `seq`: ワークスペース単位の単調増加整数（`1, 2, ...`）
     - `timestamp`: ISO 8601（JST オフセット `+09:00` 付き、または UTC 併記）
-    - `workspaceId`: `WorkspaceRegistry` の ID
+    - `workspaceKey`: 正規化ルートパス（`WorkspaceRegistry` が保持する `rootReal` = `fs.realpathSync` の結果）から導出した永続的な記録庫キー（`SHA-256(rootReal)` の先頭 32 桁 16 進文字列）。起動時の登録順で採番される `WorkspaceRegistry` の一時 ID（`ws-0`, `ws-1` 等）とは分離し、記録庫キーには使用しない
     - `kind`: レコード種別（下記 2.2）
     - `actor`: `master` | `coordinator` | `apprentice:<seatId>` | `atelier`
     - `runId` / `instructionId` / `specId`: 関連 ID（任意）
@@ -85,7 +85,7 @@
     - `prevHash`: 直前レコードの `hash`（先頭は `"GENESIS"`）
     - `hash`: `SHA-256(prevHash + "\n" + canonicalJsonWithoutHash)` の 16 進文字列
 - **置き場所**: ワークスペース外に独立配置する。
-  - 既定パス: 環境変数 `ATELIER_ARCHIVE_DIR` が指定されていればその配下、未指定時は XDG 準拠の `~/.local/share/sigil-atelier-desk/archive/<workspaceId>/`（ディレクトリ権限 `0700`、ファイル権限 `0600`）。
+  - 既定パス: 環境変数 `ATELIER_ARCHIVE_DIR` が指定されていればその配下、未指定時は XDG 準拠の `~/.local/share/sigil-atelier-desk/archive/<workspaceKey>/`（ディレクトリ権限 `0700`、ファイル権限 `0600`）。`<workspaceKey>` には上記 `SHA-256(rootReal)` ベースの永続キーを用い、再起動時にワークスペースの登録順が変わっても同一ワークスペースの記録庫が一意に対応するようにする。
   - ファイル名: `segment-<000001>.ndjson`（ローテーションごとに連番を付与）。
   - 代替案を退けた理由: ワークスペース直下（`.atelier-specs/` の隣など）に置く案は、見習い CLI がワークスペース内で動く際に誤って編集・削除したり `git add` でコミットしたりする危険があり、ADR 0083 決定 3「保管の独立」に反するため退けた。
 - **書き込み窓口**:
@@ -137,7 +137,7 @@
 - **1 階「作業場」**:
   - `GET /api/workshop/seats/:seatId/stream`（SSE、読み取り専用）により、実行中および直近の見習い CLI の stdout / stderr を生チャンクのままリアルタイム表示する。
 - **地下 1 階「記録庫」**:
-  - `GET /api/archive/records`（クエリ: `workspace`, `runId`, `seatId`, `kind`, `from`, `to`, `cursor`, `limit`）および `GET /api/archive/verify`（ハッシュチェーン整合性検証結果）により、過去の全実行・指示・調査根拠・承認記録・生出力を常時閲覧できる。
+  - `GET /api/archive/records`（クエリ: `workspace`, `runId`, `seatId`, `kind`, `from`, `to`, `cursor`, `limit`）および `GET /api/archive/verify`（ハッシュチェーン整合性検証結果）により、過去の全実行・指示・調査根拠・承認記録・生出力を常時閲覧できる。`workspace` クエリで受け取った起動時 `workspaceId` は `WorkspaceRegistry` で `rootReal` へ解決したうえで `workspaceKey` に変換して記録庫を参照する。
   - ハッシュチェーンに不整合を検知した場合は、地下 1 階と「親方の番」に警告バナーを表示する。
 
 ---
@@ -153,7 +153,7 @@ Atelier は司令塔の「席」として **ローカル HTTP/JSON + SSE の契�
 - **待ち受け**: `127.0.0.1`（ループバック限定）。外部ネットワークへ公開しない。
 - **認証**: Atelier サーバー起動時に暗号学的に安全なランダムトークンを生成し、司令塔向けエンドポイント（`/api/coordinator/*`）は `Authorization: Bearer <token>` を必須とする。ブラウザ向けエンドポイント（`/api/workshop/*`, `/api/archive/*`）とは経路と権限を分離する。
 - **CSRF 対策（親方 UI 側）**: 現行 `src/workshop-specs.mjs` と同様に、状態変更 API（指示・承認・差し戻し・停止）は `Content-Type: application/json`、専用ヘッダー（`X-Atelier-Action: confirm`）、`Sec-Fetch-Site: same-origin` を必須とする。
-- **ワークスペース境界**: すべての要求に `workspaceId` を必須とし、`WorkspaceRegistry` の許可範囲外は `403` で拒否する。
+- **ワークスペース境界**: すべての要求に起動時 `WorkspaceRegistry` の `workspaceId` を必須とし、許可範囲外は `403` で拒否する。記録庫への保存・参照時は `WorkspaceRegistry` で解決した `rootReal` から永続キー `workspaceKey` を導出して用いる。
 
 ### 3.3 指示の受け口と状態遷移
 
@@ -237,6 +237,7 @@ received ──▶ planning ──▶ assigned ──▶ running ──▶ compl
 
 - **追記専用性**: 更新・削除の HTTP API が存在せず（`PUT` / `DELETE` / `PATCH` は `405`）、`ArchiveStore` が `O_APPEND` のみで書き込むこと。
 - **保管の独立**: 記録庫がワークスペース外に作成され、見習いプロセスの `env` に記録庫パスが含まれないこと。
+- **記録庫キーの永続性**: 複数ワークスペースの起動時登録順を入れ替えて再起動しても、各ワークスペースが自身の `workspaceKey`（`rootReal` 由来）に対応する記録庫を開き、別ワークスペースの監査履歴が混在しないこと。
 - **ハッシュチェーンと改ざん検知**: 連続追記したレコードの `verify` が正常を返し、テストで 1 バイト改変または 1 行削除した際に不整合を検知してエラーを返すこと。
 - **秘密情報マスク**: 環境変数・出力に含まれるトークン・キー相当の文字列が `[REDACTED]` に置換されて保存されること。
 - **容量上限と超過時動作**: 80% 到達で警告状態になり、100% 到達で新規 CLI 実行が拒否（自動削除されない）されること。1 実行あたり生出力上限超過時にプロセスが停止されること。
