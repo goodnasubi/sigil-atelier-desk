@@ -1,0 +1,393 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  ANALYSIS_TIMEOUT_MS,
+  ConcurrencyLimiter,
+  HttpError,
+  MAX_CONCURRENT_ANALYSES,
+  MAX_RESPONSE_BYTES,
+  MAX_SCAN_TOTAL_BYTES,
+  MAX_SIGIL_FILES,
+  WorkspaceRegistry,
+  resolveSafeSigilPath,
+  scanWorkspaceSigilFiles,
+} from './security.mjs';
+import { runSigilSpec } from './sigil-runner.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
+
+const STATIC_ASSETS = new Map([
+  ['/', { file: 'index.html', contentType: 'text/html; charset=utf-8' }],
+  ['/index.html', { file: 'index.html', contentType: 'text/html; charset=utf-8' }],
+  ['/style.css', { file: 'style.css', contentType: 'text/css; charset=utf-8' }],
+  ['/app.js', { file: 'app.js', contentType: 'application/javascript; charset=utf-8' }],
+]);
+
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Content-Security-Policy':
+    "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+  'Referrer-Policy': 'no-referrer',
+  'Cache-Control': 'no-store',
+};
+
+function sendJson(res, statusCode, payload, { isHead = false, maxResponseBytes = MAX_RESPONSE_BYTES } = {}) {
+  const body = JSON.stringify(payload);
+  const byteLength = Buffer.byteLength(body, 'utf8');
+
+  if (byteLength > maxResponseBytes) {
+    const errBody = JSON.stringify({
+      error: {
+        code: 'RESPONSE_TOO_LARGE',
+        message: `JSON レスポンスサイズが上限（${Math.floor(maxResponseBytes / (1024 * 1024))} MiB）を超過しました`,
+      },
+    });
+    res.writeHead(413, {
+      ...SECURITY_HEADERS,
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': Buffer.byteLength(errBody, 'utf8'),
+    });
+    res.end(isHead ? undefined : errBody);
+    return;
+  }
+
+  res.writeHead(statusCode, {
+    ...SECURITY_HEADERS,
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': byteLength,
+  });
+  res.end(isHead ? undefined : body);
+}
+
+function sendStaticAsset(res, pathname, isHead) {
+  const asset = STATIC_ASSETS.get(pathname);
+  if (!asset) {
+    return false;
+  }
+
+  const filePath = path.join(PUBLIC_DIR, asset.file);
+  const content = fs.readFileSync(filePath);
+  res.writeHead(200, {
+    ...SECURITY_HEADERS,
+    'Content-Type': asset.contentType,
+    'Content-Length': content.byteLength,
+  });
+  res.end(isHead ? undefined : content);
+  return true;
+}
+
+/**
+ * CLI 引数を解析する。
+ */
+export function parseCliArgs(argv) {
+  const allowDirs = [];
+  let host = '127.0.0.1';
+  let port = 8080;
+  let sigilBin = 'sigil';
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--allow-dir') {
+      const value = argv[++i];
+      if (!value) {
+        throw new Error('--allow-dir にはディレクトリパスを指定してください');
+      }
+      allowDirs.push(value);
+    } else if (arg === '--host') {
+      const value = argv[++i];
+      if (!value) {
+        throw new Error('--host にはホスト名を指定してください');
+      }
+      host = value;
+    } else if (arg === '--port') {
+      const value = argv[++i];
+      const parsed = Number(value);
+      if (!value || !Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
+        throw new Error(`--port の値が不正です: ${value ?? ''}`);
+      }
+      port = parsed;
+    } else if (arg === '--sigil-bin') {
+      const value = argv[++i];
+      if (!value) {
+        throw new Error('--sigil-bin には実行ファイルパスを指定してください');
+      }
+      sigilBin = value;
+    } else if (arg === '--help' || arg === '-h') {
+      return { help: true, allowDirs, host, port, sigilBin };
+    } else {
+      throw new Error(`不明なオプションです: ${arg}`);
+    }
+  }
+
+  return { help: false, allowDirs, host, port, sigilBin };
+}
+
+/**
+ * 読み取り専用の段1 先行原型 HTTP サーバーを生成する。
+ */
+export function createAppServer({
+  allowDirs = [],
+  sigilBin = 'sigil',
+  maxConcurrent = MAX_CONCURRENT_ANALYSES,
+  timeoutMs = ANALYSIS_TIMEOUT_MS,
+  maxResponseBytes = MAX_RESPONSE_BYTES,
+  maxFiles = MAX_SIGIL_FILES,
+  maxTotalBytes = MAX_SCAN_TOTAL_BYTES,
+} = {}) {
+  const registry = new WorkspaceRegistry(allowDirs);
+  const limiter = new ConcurrencyLimiter(maxConcurrent);
+
+  const server = http.createServer(async (req, res) => {
+    const method = (req.method || 'GET').toUpperCase();
+    const isHead = method === 'HEAD';
+
+    // 読み取り専用（GET / HEAD のみ許可）
+    if (method !== 'GET' && method !== 'HEAD') {
+      const body = JSON.stringify({
+        error: {
+          code: 'METHOD_NOT_ALLOWED',
+          message: '読み取り専用サーバーのため GET / HEAD 以外は許可されていません',
+        },
+      });
+      res.writeHead(405, {
+        ...SECURITY_HEADERS,
+        Allow: 'GET, HEAD',
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(body, 'utf8'),
+      });
+      res.end(body);
+      return;
+    }
+
+    let url;
+    try {
+      url = new URL(req.url || '/', 'http://127.0.0.1');
+    } catch {
+      sendJson(
+        res,
+        400,
+        { error: { code: 'BAD_REQUEST', message: 'リクエスト URL が不正です' } },
+        { isHead, maxResponseBytes },
+      );
+      return;
+    }
+
+    const pathname = url.pathname;
+
+    try {
+      if (pathname === '/api/health') {
+        sendJson(
+          res,
+          200,
+          {
+            status: 'ok',
+            stage: 'stage-1-prototype',
+            provisional: true,
+            note: '段1 先行原型（暫定構成）。段4 で ADR 0043 正本の Sigil 製構成へ移行します。',
+            workspaces: registry.listPublic(),
+            limits: {
+              maxConcurrent,
+              timeoutMs,
+              maxResponseBytes,
+              maxFiles,
+              maxTotalBytes,
+            },
+          },
+          { isHead, maxResponseBytes },
+        );
+        return;
+      }
+
+      if (pathname === '/api/spec-tree') {
+        const ws = registry.get(url.searchParams.get('workspace'));
+        const release = limiter.acquireOrThrow();
+        try {
+          const deadline = Date.now() + timeoutMs;
+          const scan = scanWorkspaceSigilFiles(ws.rootReal, { maxFiles, maxTotalBytes });
+          const modules = [];
+          const payload = {
+            provisional: true,
+            stage: 'stage-1-prototype',
+            workspace: { id: ws.id, name: ws.name },
+            truncated: scan.truncated,
+            truncateReason: scan.truncateReason,
+            totalFiles: scan.files.length,
+            totalBytes: scan.totalBytes,
+            modules,
+          };
+          const maxResponseMiB = Math.floor(maxResponseBytes / (1024 * 1024));
+          let cumulativeBytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+          if (cumulativeBytes > maxResponseBytes) {
+            throw new HttpError(
+              413,
+              `JSON レスポンスサイズが上限（${maxResponseMiB} MiB）を超過しました`,
+              'RESPONSE_TOO_LARGE',
+            );
+          }
+
+          for (const file of scan.files) {
+            const remainingMs = deadline - Date.now();
+            if (remainingMs <= 0) {
+              throw new HttpError(
+                504,
+                `sigil spec の実行がタイムアウトしました（上限 ${Math.floor(timeoutMs / 1000)} 秒）`,
+                'ANALYSIS_TIMEOUT',
+              );
+            }
+            const remainingBytes = maxResponseBytes - cumulativeBytes;
+            if (remainingBytes <= 0) {
+              throw new HttpError(
+                413,
+                `JSON レスポンスサイズが上限（${maxResponseMiB} MiB）を超過しました`,
+                'RESPONSE_TOO_LARGE',
+              );
+            }
+
+            let moduleEntry;
+            try {
+              const spec = await runSigilSpec({
+                sigilBin,
+                rootDir: ws.rootReal,
+                absFilePath: file.absPath,
+                timeoutMs: remainingMs,
+                maxBuffer: remainingBytes,
+              });
+              moduleEntry = {
+                path: file.relPath,
+                ok: true,
+                spec,
+              };
+            } catch (err) {
+              if (err instanceof HttpError && (err.statusCode === 504 || err.statusCode === 413)) {
+                throw err;
+              }
+              moduleEntry = {
+                path: file.relPath,
+                ok: false,
+                error: err instanceof Error ? err.message : String(err),
+              };
+            }
+
+            const entryBytes =
+              Buffer.byteLength(JSON.stringify(moduleEntry), 'utf8') + (modules.length > 0 ? 1 : 0);
+            if (cumulativeBytes + entryBytes > maxResponseBytes) {
+              throw new HttpError(
+                413,
+                `JSON レスポンスサイズが上限（${maxResponseMiB} MiB）を超過しました`,
+                'RESPONSE_TOO_LARGE',
+              );
+            }
+            cumulativeBytes += entryBytes;
+            modules.push(moduleEntry);
+          }
+
+          sendJson(res, 200, payload, { isHead, maxResponseBytes });
+        } finally {
+          release();
+        }
+        return;
+      }
+
+      if (pathname === '/api/spec') {
+        const ws = registry.get(url.searchParams.get('workspace'));
+        const rawPath = url.searchParams.get('path');
+        const resolved = resolveSafeSigilPath(ws.rootReal, rawPath);
+        const release = limiter.acquireOrThrow();
+        try {
+          const spec = await runSigilSpec({
+            sigilBin,
+            rootDir: ws.rootReal,
+            absFilePath: resolved.absPath,
+            timeoutMs,
+            maxBuffer: maxResponseBytes,
+          });
+          sendJson(
+            res,
+            200,
+            {
+              provisional: true,
+              stage: 'stage-1-prototype',
+              workspace: { id: ws.id, name: ws.name },
+              path: resolved.relPath,
+              spec,
+            },
+            { isHead, maxResponseBytes },
+          );
+        } finally {
+          release();
+        }
+        return;
+      }
+
+      if (sendStaticAsset(res, pathname, isHead)) {
+        return;
+      }
+
+      sendJson(
+        res,
+        404,
+        { error: { code: 'NOT_FOUND', message: '指定されたエンドポイントは存在しません' } },
+        { isHead, maxResponseBytes },
+      );
+    } catch (err) {
+      if (err instanceof HttpError) {
+        sendJson(
+          res,
+          err.statusCode,
+          { error: { code: err.code, message: err.message } },
+          { isHead, maxResponseBytes },
+        );
+        return;
+      }
+      sendJson(
+        res,
+        500,
+        { error: { code: 'INTERNAL_ERROR', message: '内部エラーが発生しました' } },
+        { isHead, maxResponseBytes },
+      );
+    }
+  });
+
+  return server;
+}
+
+function printUsage() {
+  console.log(`Sigil Atelier 段1 先行原型（暫定構成・読み取り専用）
+
+使い方:
+  node src/server.mjs [オプション]
+
+オプション:
+  --allow-dir <dir>   許可するワークスペースディレクトリ（複数指定可、未指定時はカレントディレクトリ）
+  --host <host>       待ち受けホスト（既定: 127.0.0.1）
+  --port <port>       待ち受けポート（既定: 8080）
+  --sigil-bin <path>  sigil 実行ファイルのパス（既定: sigil）
+  -h, --help          このヘルプを表示
+`);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    const args = parseCliArgs(process.argv.slice(2));
+    if (args.help) {
+      printUsage();
+      process.exit(0);
+    }
+    const server = createAppServer({
+      allowDirs: args.allowDirs,
+      sigilBin: args.sigilBin,
+    });
+    server.listen(args.port, args.host, () => {
+      const addr = server.address();
+      const boundPort = typeof addr === 'object' && addr ? addr.port : args.port;
+      console.log(`Sigil Atelier 段1 先行原型（暫定構成）を起動しました: http://${args.host}:${boundPort}`);
+    });
+  } catch (err) {
+    console.error(`起動エラー: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
+}
