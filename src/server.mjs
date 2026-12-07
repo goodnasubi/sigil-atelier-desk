@@ -1,5 +1,7 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
@@ -33,6 +35,15 @@ import {
   presentCheck,
   runSigilCheck,
 } from './check-result.mjs';
+import { ArchiveStore } from './archive.mjs';
+import { ApprenticeManager, createDefaultAdapters } from './apprentice-runner.mjs';
+import {
+  WorkshopCoordinator,
+  readJsonBody,
+  verifyCoordinatorAuth,
+  verifyMasterActionHeaders,
+} from './coordinator.mjs';
+import { GUARDRAIL_DECISIONS } from './guardrail.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -107,6 +118,7 @@ export function parseCliArgs(argv) {
   let host = '127.0.0.1';
   let port = 8080;
   let sigilBin = 'sigil';
+  let coordinatorTokenFile = null;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -135,18 +147,45 @@ export function parseCliArgs(argv) {
         throw new Error('--sigil-bin には実行ファイルパスを指定してください');
       }
       sigilBin = value;
+    } else if (arg === '--coordinator-token-file') {
+      const value = argv[++i];
+      if (!value) {
+        throw new Error('--coordinator-token-file にはファイルパスを指定してください');
+      }
+      coordinatorTokenFile = value;
     } else if (arg === '--help' || arg === '-h') {
-      return { help: true, allowDirs, host, port, sigilBin };
+      return { help: true, allowDirs, host, port, sigilBin, coordinatorTokenFile };
     } else {
       throw new Error(`不明なオプションです: ${arg}`);
     }
   }
 
-  return { help: false, allowDirs, host, port, sigilBin };
+  return { help: false, allowDirs, host, port, sigilBin, coordinatorTokenFile };
+}
+
+function writeCoordinatorTokenFile(filePath, token) {
+  const resolved = path.resolve(filePath);
+  const dir = path.dirname(resolved);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    const st = fs.lstatSync(resolved);
+    if (st.isSymbolicLink()) {
+      throw new Error(`司令塔トークンファイルにシンボリックリンクは指定できません: ${resolved}`);
+    }
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') {
+      throw err;
+    }
+  }
+  fs.writeFileSync(resolved, `${token}\n`, { encoding: 'utf8', mode: 0o600 });
+  if (process.platform !== 'win32') {
+    fs.chmodSync(resolved, 0o600);
+  }
+  return resolved;
 }
 
 /**
- * 工房段 (ii) の先行原型HTTP サーバーを生成する。
+ * 工房段 (iii-b) の HTTP サーバーを生成する。
  */
 export function createAppServer({
   allowDirs = [],
@@ -156,10 +195,86 @@ export function createAppServer({
   maxResponseBytes = MAX_RESPONSE_BYTES,
   maxFiles = MAX_SIGIL_FILES,
   maxTotalBytes = MAX_SCAN_TOTAL_BYTES,
+  archiveBaseDir,
+  archiveMaxBytes,
+  archiveSegmentBytes,
+  execMaxOutputBytes,
+  archiveRetentionDays,
+  adapters,
+  maxConcurrentApprentices,
+  killGraceMs,
+  coordinatorToken,
+  coordinatorTokenFile,
 } = {}) {
   const registry = new WorkspaceRegistry(allowDirs);
   const limiter = new ConcurrencyLimiter(maxConcurrent);
   const checkStore = new CheckStore();
+  const envToken = typeof process.env.ATELIER_COORDINATOR_TOKEN === 'string' && process.env.ATELIER_COORDINATOR_TOKEN.length > 0
+    ? process.env.ATELIER_COORDINATOR_TOKEN
+    : null;
+  const token = coordinatorToken || envToken || crypto.randomBytes(32).toString('hex');
+  let writtenTokenFile = null;
+
+  const archiveStore = new ArchiveStore({
+    ...(archiveBaseDir !== undefined ? { baseDir: archiveBaseDir } : {}),
+    ...(archiveMaxBytes !== undefined ? { maxTotalBytes: archiveMaxBytes } : {}),
+    ...(archiveSegmentBytes !== undefined ? { maxSegmentBytes: archiveSegmentBytes } : {}),
+    ...(execMaxOutputBytes !== undefined ? { maxExecOutputBytes: execMaxOutputBytes } : {}),
+    ...(archiveRetentionDays !== undefined ? { retentionDays: archiveRetentionDays } : {}),
+  });
+
+  for (const ws of registry.workspaces) {
+    archiveStore.verifyWorkspaceOnStartup(ws.rootReal);
+  }
+
+  let coordinator = null;
+  const apprenticeManager = new ApprenticeManager({
+    archiveStore,
+    adapters: adapters || createDefaultAdapters(),
+    ...(maxConcurrentApprentices !== undefined ? { maxConcurrent: maxConcurrentApprentices } : {}),
+    ...(killGraceMs !== undefined ? { killGraceMs } : {}),
+    onCoordinatorEvent: (eventName, data) => {
+      coordinator?.emitEvent(eventName, data);
+    },
+  });
+
+  coordinator = new WorkshopCoordinator({
+    registry,
+    archiveStore,
+    apprenticeManager,
+  });
+
+  const seatStreamRe = /^\/api\/workshop\/seats\/([^/]+)\/stream$/;
+  const workshopSeatStopRe = /^\/api\/workshop\/seats\/([^/]+)\/stop$/;
+  const coordinatorInstStatusRe = /^\/api\/coordinator\/instructions\/([^/]+)\/status$/;
+  const coordinatorSeatStopRe = /^\/api\/coordinator\/seats\/([^/]+)\/stop$/;
+
+  function allowedMethodsFor(pathname) {
+    if (pathname === '/api/workshop-specs' || pathname === '/api/workshop/instructions') {
+      return ['GET', 'HEAD', 'POST'];
+    }
+    if (
+      pathname === '/api/workshop/decisions' ||
+      workshopSeatStopRe.test(pathname) ||
+      pathname === '/api/coordinator/records' ||
+      pathname === '/api/coordinator/guardrail/evaluate' ||
+      pathname === '/api/coordinator/seats/spawn' ||
+      coordinatorInstStatusRe.test(pathname) ||
+      coordinatorSeatStopRe.test(pathname)
+    ) {
+      return ['POST'];
+    }
+    if (
+      pathname === '/api/archive/records' ||
+      pathname === '/api/archive/verify' ||
+      seatStreamRe.test(pathname) ||
+      pathname === '/api/coordinator/events' ||
+      pathname === '/api/workshop/seats'
+    ) {
+      return ['GET', 'HEAD'];
+    }
+    return ['GET', 'HEAD'];
+  }
 
   const server = http.createServer(async (req, res) => {
     const method = (req.method || 'GET').toUpperCase();
@@ -180,8 +295,9 @@ export function createAppServer({
 
     const pathname = url.pathname;
     const workshopRoute = pathname === '/api/workshop-specs';
+    const allowedMethods = allowedMethodsFor(pathname);
 
-    if (method !== 'GET' && method !== 'HEAD' && !(method === 'POST' && workshopRoute)) {
+    if (!allowedMethods.includes(method)) {
       const body = JSON.stringify({
         error: {
           code: 'METHOD_NOT_ALLOWED',
@@ -190,7 +306,7 @@ export function createAppServer({
       });
       res.writeHead(405, {
         ...SECURITY_HEADERS,
-        Allow: workshopRoute ? 'GET, HEAD, POST' : 'GET, HEAD',
+        Allow: allowedMethods.join(', '),
         'Content-Type': 'application/json; charset=utf-8',
         'Content-Length': Buffer.byteLength(body, 'utf8'),
       });
@@ -198,8 +314,160 @@ export function createAppServer({
       return;
     }
 
-
     try {
+      // ── 司令塔向けエンドポイント（/api/coordinator/*: Bearer 認証必須） ──
+      if (pathname.startsWith('/api/coordinator/')) {
+        verifyCoordinatorAuth(req, token);
+
+        if (pathname === '/api/coordinator/events' && method === 'GET') {
+          coordinator.attachCoordinatorEvents(req, res);
+          return;
+        }
+
+        const statusMatch = coordinatorInstStatusRe.exec(pathname);
+        if (statusMatch && method === 'POST') {
+          const body = await readJsonBody(req);
+          const updated = coordinator.updateInstructionStatus(decodeURIComponent(statusMatch[1]), body);
+          sendJson(res, 200, updated, { maxResponseBytes });
+          return;
+        }
+
+        if (pathname === '/api/coordinator/guardrail/evaluate' && method === 'POST') {
+          const body = await readJsonBody(req);
+          const evaluation = coordinator.evaluateOperation({
+            workspaceId: body.workspaceId,
+            instructionId: body.instructionId ?? null,
+            operation: body.operation,
+            summary: body.summary ?? null,
+            approvalId: body.approvalId ?? null,
+          });
+          const statusCode = evaluation.decision === GUARDRAIL_DECISIONS.AWAITING_MASTER ? 202 : 200;
+          sendJson(res, statusCode, evaluation, { maxResponseBytes });
+          return;
+        }
+
+        if (pathname === '/api/coordinator/records' && method === 'POST') {
+          const body = await readJsonBody(req);
+          const record = coordinator.appendCoordinatorRecord(body);
+          sendJson(res, 201, record, { maxResponseBytes });
+          return;
+        }
+
+        if (pathname === '/api/coordinator/seats/spawn' && method === 'POST') {
+          const body = await readJsonBody(req);
+          const ws = coordinator.resolveWorkspaceStrict(body.workspaceId);
+          const evalResult = coordinator.evaluateOperation({
+            workspaceId: ws.id,
+            instructionId: body.instructionId ?? null,
+            operation: body.operation,
+            summary: body.summary ?? null,
+            approvalId: body.approvalId ?? null,
+          });
+          if (evalResult.decision === GUARDRAIL_DECISIONS.AWAITING_MASTER) {
+            sendJson(res, 202, evalResult, { maxResponseBytes });
+            return;
+          }
+          const seat = apprenticeManager.spawnSeat({
+            adapterId: body.adapterId,
+            workspace: ws,
+            instructionId: body.instructionId ?? null,
+            lane: body.lane ?? null,
+            taskPrompt: body.taskPrompt,
+            characterId: body.characterId,
+            timeoutMs: body.timeoutMs,
+          });
+          sendJson(res, 201, seat, { maxResponseBytes });
+          return;
+        }
+
+        const stopMatch = coordinatorSeatStopRe.exec(pathname);
+        if (stopMatch && method === 'POST') {
+          const seat = apprenticeManager.stopSeat(decodeURIComponent(stopMatch[1]), {
+            reason: 'coordinator_stop',
+            forcedStop: true,
+          });
+          sendJson(res, 200, seat, { maxResponseBytes });
+          return;
+        }
+
+        sendJson(
+          res,
+          404,
+          { error: { code: 'NOT_FOUND', message: '指定されたエンドポイントは存在しません' } },
+          { isHead, maxResponseBytes },
+        );
+        return;
+      }
+
+      // ── 地下 1 階「記録庫」閲覧 API（読み取り専用） ──
+      if (pathname === '/api/archive/records') {
+        const ws = coordinator.resolveWorkspaceStrict(url.searchParams.get('workspace'));
+        const result = archiveStore.query(ws.rootReal, {
+          runId: url.searchParams.get('runId') || undefined,
+          seatId: url.searchParams.get('seatId') || undefined,
+          kind: url.searchParams.get('kind') || undefined,
+          from: url.searchParams.get('from') || undefined,
+          to: url.searchParams.get('to') || undefined,
+          cursor: url.searchParams.get('cursor') || undefined,
+          limit: url.searchParams.get('limit') || undefined,
+        });
+        sendJson(res, 200, result, { isHead, maxResponseBytes });
+        return;
+      }
+
+      if (pathname === '/api/archive/verify') {
+        const ws = coordinator.resolveWorkspaceStrict(url.searchParams.get('workspace'));
+        const result = archiveStore.verify(ws.rootReal);
+        sendJson(res, 200, result, { isHead, maxResponseBytes });
+        return;
+      }
+
+      // ── 親方 UI 向け工房 API（/api/workshop/*） ──
+      if (pathname === '/api/workshop/instructions') {
+        if (method === 'POST') {
+          verifyMasterActionHeaders(req);
+          const body = await readJsonBody(req);
+          const instruction = coordinator.createInstruction(body);
+          sendJson(res, 201, instruction, { maxResponseBytes });
+          return;
+        }
+        const instructions = coordinator.listInstructions(url.searchParams.get('workspace'));
+        sendJson(res, 200, { instructions }, { isHead, maxResponseBytes });
+        return;
+      }
+
+      if (pathname === '/api/workshop/decisions' && method === 'POST') {
+        verifyMasterActionHeaders(req);
+        const body = await readJsonBody(req);
+        const decision = coordinator.recordMasterDecision(body);
+        sendJson(res, 200, decision, { maxResponseBytes });
+        return;
+      }
+
+      if (pathname === '/api/workshop/seats') {
+        const ws = coordinator.resolveWorkspaceStrict(url.searchParams.get('workspace'));
+        sendJson(res, 200, { seats: apprenticeManager.listSeats(ws.id) }, { isHead, maxResponseBytes });
+        return;
+      }
+
+      const streamMatch = seatStreamRe.exec(pathname);
+      if (streamMatch && method === 'GET') {
+        apprenticeManager.attachSeatStream(decodeURIComponent(streamMatch[1]), req, res);
+        return;
+      }
+
+      const workshopStopMatch = workshopSeatStopRe.exec(pathname);
+      if (workshopStopMatch && method === 'POST') {
+        verifyMasterActionHeaders(req);
+        const seatId = decodeURIComponent(workshopStopMatch[1]);
+        const seat = apprenticeManager.stopSeat(seatId, {
+          reason: 'master_stop',
+          forcedStop: true,
+        });
+        sendJson(res, 200, seat, { maxResponseBytes });
+        return;
+      }
+
       if (workshopRoute) {
         const ws = registry.get(url.searchParams.get('workspace'));
         const id = url.searchParams.get('id');
@@ -596,21 +864,97 @@ export function createAppServer({
     }
   });
 
+  server.coordinatorToken = token;
+  server.coordinatorTokenFile = null;
+  server.archiveStore = archiveStore;
+  server.apprenticeManager = apprenticeManager;
+  server.coordinator = coordinator;
+
+  server.on('listening', () => {
+    if (coordinatorTokenFile && !writtenTokenFile) {
+      writtenTokenFile = writeCoordinatorTokenFile(coordinatorTokenFile, token);
+      server.coordinatorTokenFile = writtenTokenFile;
+    }
+  });
+
+  const closeAllSseConnections = () => {
+    for (const res of coordinator.sseClients) {
+      try {
+        res.end();
+      } catch {
+        // ignore
+      }
+    }
+    coordinator.sseClients.clear();
+    apprenticeManager.closeAllSubscribers();
+  };
+
+  const cleanupTokenFile = () => {
+    if (writtenTokenFile) {
+      try {
+        const current = fs.readFileSync(writtenTokenFile, 'utf8').trim();
+        if (current === token) {
+          fs.unlinkSync(writtenTokenFile);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  let shutdownPromise = null;
+  server.shutdown = () => {
+    if (shutdownPromise) {
+      return shutdownPromise;
+    }
+    shutdownPromise = (async () => {
+      // server.close() の完了を待つ前に SSE 接続と見習い停止を開始する
+      closeAllSseConnections();
+      const stopPromise = apprenticeManager.stopAllAndWait();
+      const closePromise = new Promise((resolve) => {
+        if (!server.listening) {
+          resolve();
+          return;
+        }
+        server.close(() => resolve());
+        if (typeof server.closeIdleConnections === 'function') {
+          server.closeIdleConnections();
+        }
+      });
+      await Promise.all([closePromise, stopPromise]);
+      // 処理中要求から万一追加された席があっても確実に停止・記録完了を待つ
+      await apprenticeManager.stopAllAndWait();
+      cleanupTokenFile();
+    })();
+    return shutdownPromise;
+  };
+
+  server.on('close', () => {
+    closeAllSseConnections();
+    apprenticeManager.stopAll();
+    cleanupTokenFile();
+  });
+
   return server;
 }
 
 function printUsage() {
-  console.log(`Sigil Atelier 先行原型（段1 仕様表示＋段2 仕様差分＋段3 検証結果・工房段 (ii)・暫定構成）
+  console.log(`Sigil Atelier 先行原型（段1 仕様表示＋段2 仕様差分＋段3 検証結果・工房段 (iii-b)）
 
 使い方:
   node src/server.mjs [オプション]
 
 オプション:
-  --allow-dir <dir>   許可するワークスペースディレクトリ（複数指定可、未指定時はカレントディレクトリ）
-  --host <host>       待ち受けホスト（既定: 127.0.0.1）
-  --port <port>       待ち受けポート（既定: 8080）
-  --sigil-bin <path>  sigil 実行ファイルのパス（既定: sigil）
-  -h, --help          このヘルプを表示
+  --allow-dir <dir>                許可するワークスペースディレクトリ（複数指定可、未指定時はカレントディレクトリ）
+  --host <host>                    待ち受けホスト（既定: 127.0.0.1）
+  --port <port>                    待ち受けポート（既定: 8080）
+  --sigil-bin <path>               sigil 実行ファイルのパス（既定: sigil）
+  --coordinator-token-file <path>  司令塔認証トークンの書き出し先ファイル（0600 権限、既定: ~/.sigil-atelier/coordinator.token）
+  -h, --help                       このヘルプを表示
+
+環境変数:
+  ATELIER_COORDINATOR_TOKEN        司令塔認証トークンを明示指定（未指定時はランダム生成）
+  ATELIER_COORDINATOR_TOKEN_FILE   司令塔認証トークンの書き出し先ファイル
 `);
 }
 
@@ -621,14 +965,27 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       printUsage();
       process.exit(0);
     }
+    const tokenFilePath = args.coordinatorTokenFile
+      || process.env.ATELIER_COORDINATOR_TOKEN_FILE
+      || path.join(os.homedir(), '.sigil-atelier', 'coordinator.token');
     const server = createAppServer({
       allowDirs: args.allowDirs,
       sigilBin: args.sigilBin,
+      coordinatorToken: process.env.ATELIER_COORDINATOR_TOKEN || undefined,
+      coordinatorTokenFile: tokenFilePath,
     });
+    const shutdown = () => {
+      server.shutdown().finally(() => process.exit(0));
+    };
+    process.once('SIGINT', shutdown);
+    process.once('SIGTERM', shutdown);
     server.listen(args.port, args.host, () => {
       const addr = server.address();
       const boundPort = typeof addr === 'object' && addr ? addr.port : args.port;
-      console.log(`Sigil Atelier 先行原型（工房段 (ii)・暫定構成）を起動しました: http://${args.host}:${boundPort}`);
+      console.log(`Sigil Atelier 先行原型（工房段 (iii-b)）を起動しました: http://${args.host}:${boundPort}`);
+      if (server.coordinatorTokenFile) {
+        console.log(`司令塔トークンファイル（0600）: ${server.coordinatorTokenFile}`);
+      }
     });
   } catch (err) {
     console.error(`起動エラー: ${err instanceof Error ? err.message : String(err)}`);
