@@ -912,6 +912,8 @@ export function createAppServer({
         }
       });
       await Promise.all([closePromise, stopPromise]);
+      // 処理中要求から万一追加された席があっても確実に停止・記録完了を待つ
+      await apprenticeManager.stopAllAndWait();
       cleanupTokenFile();
     })();
     return shutdownPromise;

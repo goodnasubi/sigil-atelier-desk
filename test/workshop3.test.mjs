@@ -1148,3 +1148,66 @@ test('回帰 P2: 通常 CLI 起動で /api/coordinator/events に SSE 接続が�
   }
 });
 
+test('回帰 P1-race: 終了開始時に本文受信中だった /api/coordinator/seats/spawn は 503 で拒否され見習いが起動・残留しない', async () => {
+  const { default: http } = await import('node:http');
+  const wsDir = makeTempDir('ws-');
+  const archiveDir = makeTempDir('archive-');
+  const markerPath = path.join(wsDir, 'must-not-spawn-during-shutdown.txt');
+  const app = await startServer({
+    allowDirs: [wsDir],
+    archiveBaseDir: archiveDir,
+    killGraceMs: 200,
+    adapters: [createNodeMockAdapter()],
+  });
+
+  try {
+    const url = new URL(`${app.baseUrl}/api/coordinator/seats/spawn`);
+    const payload = JSON.stringify({
+      adapterId: 'mock-cli',
+      workspaceId: 'ws-0',
+      taskPrompt: `require('node:fs').writeFileSync(${JSON.stringify(markerPath)}, 'spawned')`,
+      characterId: 'char-race',
+      operation: ALLOW_OP,
+    });
+    const firstHalf = payload.slice(0, Math.floor(payload.length / 2));
+    const secondHalf = payload.slice(Math.floor(payload.length / 2));
+
+    const statusPromise = new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: url.hostname,
+          port: url.port,
+          path: url.pathname,
+          method: 'POST',
+          headers: {
+            ...coordHeaders(app.token),
+            'Content-Length': Buffer.byteLength(payload),
+          },
+        },
+        (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode));
+        },
+      );
+      req.on('error', reject);
+      // 本文の途中まで送って readJsonBody() 待機状態にする
+      req.write(firstHalf);
+      setTimeout(() => {
+        // 終了開始後に残りの本文を送信する
+        const shutdownPromise = app.server.shutdown();
+        req.end(secondHalf);
+        shutdownPromise.catch(() => {});
+      }, 50);
+    });
+
+    const statusCode = await statusPromise;
+    await app.server.shutdown();
+    assert.equal(statusCode, 503);
+    assert.equal(app.server.apprenticeManager.activeSeatIds.size, 0);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(fs.existsSync(markerPath), false, '終了開始後の起動要求で CLI が実行されないこと');
+  } finally {
+    await app.server.shutdown();
+  }
+});
+

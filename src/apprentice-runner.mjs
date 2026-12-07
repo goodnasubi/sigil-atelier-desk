@@ -150,6 +150,9 @@ export class ApprenticeManager {
     characterId,
     timeoutMs,
   }) {
+    if (this.shuttingDown) {
+      throw new HttpError(503, 'サーバー終了処理中のため新規の見習いを起動できません', 'SERVER_SHUTTING_DOWN');
+    }
     const adapter = this.adapters.get(adapterId);
     if (!adapter) {
       throw new HttpError(400, `未登録のアダプタです: ${adapterId}`, 'UNKNOWN_ADAPTER');
@@ -524,6 +527,7 @@ export class ApprenticeManager {
    * サーバー終了時に実行中の全見習いプロセスを停止する。
    */
   stopAll() {
+    this.shuttingDown = true;
     for (const seatId of [...this.activeSeatIds]) {
       try {
         this.stopSeat(seatId, { reason: 'server_shutdown', forcedStop: true });
@@ -553,6 +557,7 @@ export class ApprenticeManager {
    * 実行中の全見習いプロセスを停止し、猶予超過時の強制終了および exec_end 記録の完了まで待つ。
    */
   async stopAllAndWait() {
+    this.shuttingDown = true;
     const targetSeats = [];
     for (const seatId of [...this.activeSeatIds]) {
       const seat = this.seats.get(seatId);
