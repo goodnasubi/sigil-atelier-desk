@@ -213,7 +213,7 @@ export function createAppServer({
     ? process.env.ATELIER_COORDINATOR_TOKEN
     : null;
   const token = coordinatorToken || envToken || crypto.randomBytes(32).toString('hex');
-  const writtenTokenFile = coordinatorTokenFile ? writeCoordinatorTokenFile(coordinatorTokenFile, token) : null;
+  let writtenTokenFile = null;
 
   const archiveStore = new ArchiveStore({
     ...(archiveBaseDir !== undefined ? { baseDir: archiveBaseDir } : {}),
@@ -865,10 +865,17 @@ export function createAppServer({
   });
 
   server.coordinatorToken = token;
-  server.coordinatorTokenFile = writtenTokenFile;
+  server.coordinatorTokenFile = null;
   server.archiveStore = archiveStore;
   server.apprenticeManager = apprenticeManager;
   server.coordinator = coordinator;
+
+  server.on('listening', () => {
+    if (coordinatorTokenFile && !writtenTokenFile) {
+      writtenTokenFile = writeCoordinatorTokenFile(coordinatorTokenFile, token);
+      server.coordinatorTokenFile = writtenTokenFile;
+    }
+  });
 
   const closeAllSseConnections = () => {
     for (const res of coordinator.sseClients) {
@@ -885,7 +892,10 @@ export function createAppServer({
   const cleanupTokenFile = () => {
     if (writtenTokenFile) {
       try {
-        fs.unlinkSync(writtenTokenFile);
+        const current = fs.readFileSync(writtenTokenFile, 'utf8').trim();
+        if (current === token) {
+          fs.unlinkSync(writtenTokenFile);
+        }
       } catch {
         // ignore
       }

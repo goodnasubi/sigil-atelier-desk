@@ -1211,3 +1211,85 @@ test('回帰 P1-race: 終了開始時に本文受信中だった /api/coordinato
   }
 });
 
+test('回帰 P2-token-overwrite: 同じ設定で二重起動してポート競合で失敗しても稼働中インスタンスのトークンファイルを上書きしない', async () => {
+  const wsDir = makeTempDir('ws-');
+  const tokenDir = makeTempDir('token-');
+  const tokenFile = path.join(tokenDir, 'coordinator.token');
+
+  const first = spawn(
+    process.execPath,
+    [
+      path.resolve('src/server.mjs'),
+      '--allow-dir',
+      wsDir,
+      '--port',
+      '0',
+      '--coordinator-token-file',
+      tokenFile,
+    ],
+    {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, ATELIER_COORDINATOR_TOKEN: '' },
+    },
+  );
+
+  let firstStdout = '';
+  first.stdout.on('data', (d) => {
+    firstStdout += d.toString('utf8');
+  });
+
+  try {
+    const deadline = Date.now() + 5000;
+    let boundPort = null;
+    while (!boundPort && Date.now() < deadline) {
+      const m = firstStdout.match(/http:\/\/127\.0\.0\.1:(\d+)/);
+      if (m) {
+        boundPort = m[1];
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.ok(boundPort, `先発サーバー起動ログが取得できませんでした: ${firstStdout}`);
+    const firstToken = fs.readFileSync(tokenFile, 'utf8').trim();
+    assert.ok(firstToken.length >= 32);
+
+    // 同じポート・同じトークンファイルで後発プロセスを二重起動 -> ポート競合で非 0 終了
+    const second = spawn(
+      process.execPath,
+      [
+        path.resolve('src/server.mjs'),
+        '--allow-dir',
+        wsDir,
+        '--port',
+        boundPort,
+        '--coordinator-token-file',
+        tokenFile,
+      ],
+      {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, ATELIER_COORDINATOR_TOKEN: '' },
+      },
+    );
+    const secondExitCode = await new Promise((resolve) => second.once('exit', (code) => resolve(code)));
+    assert.notEqual(secondExitCode, 0, 'ポート競合の後発プロセスは非 0 で終了すること');
+
+    // トークンファイルが先発サーバーのトークンのままであること
+    const tokenAfter = fs.readFileSync(tokenFile, 'utf8').trim();
+    assert.equal(tokenAfter, firstToken, '後発プロセスが稼働中インスタンスのトークンファイルを上書きしていないこと');
+
+    // ファイルから読んだトークンで先発サーバーへ引き続き認証できること
+    const res = await fetch(`http://127.0.0.1:${boundPort}/api/coordinator/guardrail/evaluate`, {
+      method: 'POST',
+      headers: coordHeaders(tokenAfter),
+      body: JSON.stringify({
+        workspaceId: 'ws-0',
+        operation: ALLOW_OP,
+      }),
+    });
+    assert.equal(res.status, 200);
+  } finally {
+    first.kill('SIGTERM');
+    await new Promise((resolve) => first.once('close', resolve));
+  }
+});
+
