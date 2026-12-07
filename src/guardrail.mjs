@@ -75,10 +75,20 @@ function checkWorkspacePath(workspaceRootReal, rawPath) {
 
   // 既存パスまたは親ディレクトリの実体を解決し、シンボリックリンク脱出を検知する
   let probe = candidate;
+  let realPath = candidate;
+  const suffixParts = [];
   while (true) {
     try {
       const real = fs.realpathSync(probe);
       if (!isWithinRoot(workspaceRootReal, real)) {
+        return {
+          ok: false,
+          outside: true,
+          reason: 'シンボリックリンクによる許可ワークスペース外へのアクセスは禁止されています',
+        };
+      }
+      realPath = suffixParts.length > 0 ? path.join(real, ...suffixParts.reverse()) : real;
+      if (!isWithinRoot(workspaceRootReal, realPath)) {
         return {
           ok: false,
           outside: true,
@@ -92,6 +102,7 @@ function checkWorkspacePath(workspaceRootReal, rawPath) {
         if (parent === probe) {
           break;
         }
+        suffixParts.push(path.basename(probe));
         probe = parent;
         continue;
       }
@@ -100,7 +111,8 @@ function checkWorkspacePath(workspaceRootReal, rawPath) {
   }
 
   const rel = path.relative(workspaceRootReal, candidate).replace(/\\/g, '/');
-  return { ok: true, relPath: rel };
+  const realRel = path.relative(workspaceRootReal, realPath).replace(/\\/g, '/');
+  return { ok: true, relPath: rel, realRelPath: realRel };
 }
 
 function result(decision, category, reason) {
@@ -198,7 +210,7 @@ export function evaluateSingleOperation(op, { workspaceRootReal = null } = {}) {
           check.reason,
         );
       }
-      if (isSecretPath(check.relPath)) {
+      if (isSecretPath(check.relPath) || isSecretPath(check.realRelPath)) {
         return result(
           GUARDRAIL_DECISIONS.DENY,
           'secret_access',
@@ -225,6 +237,7 @@ export function evaluateSingleOperation(op, { workspaceRootReal = null } = {}) {
       );
     }
     let relPath = normalizeRelPath(op.path);
+    let realRelPath = relPath;
     if (workspaceRootReal) {
       const check = checkWorkspacePath(workspaceRootReal, op.path);
       if (!check.ok) {
@@ -235,32 +248,35 @@ export function evaluateSingleOperation(op, { workspaceRootReal = null } = {}) {
         );
       }
       relPath = check.relPath;
+      realRelPath = check.realRelPath;
     }
-    if (relPath && isSecretPath(relPath)) {
+    const candidatePaths = Array.from(new Set([relPath, realRelPath].filter(Boolean)));
+    if (candidatePaths.some((p) => isSecretPath(p))) {
       return result(
         GUARDRAIL_DECISIONS.DENY,
         'secret_access',
         '秘密情報ファイルへの書き込みは禁止されています',
       );
     }
-    if (relPath && HUMAN_ONLY_PATHS.has(relPath)) {
+    const humanOnlyTarget = candidatePaths.find((p) => HUMAN_ONLY_PATHS.has(p));
+    if (humanOnlyTarget) {
       if (op.explicitDelegation === true) {
         return result(
           GUARDRAIL_DECISIONS.AWAITING_MASTER,
           'human_only_change',
-          `明示委任のある人間専用ファイル（${relPath}）の変更は親方の確認が必要です`,
+          `明示委任のある人間専用ファイル（${humanOnlyTarget}）の変更は親方の確認が必要です`,
         );
       }
       return result(
         GUARDRAIL_DECISIONS.DENY,
         'human_only_change',
-        `人間専用ファイル（${relPath}）の変更は禁止されています`,
+        `人間専用ファイル（${humanOnlyTarget}）の変更は禁止されています`,
       );
     }
     if (
       op.securityRelated === true ||
-      (relPath && APPROVAL_REQUIRED_PATHS.has(relPath)) ||
-      (relPath && DEPENDENCY_FILES.has(relPath) && op.dependencyChange === true)
+      candidatePaths.some((p) => APPROVAL_REQUIRED_PATHS.has(p)) ||
+      (candidatePaths.some((p) => DEPENDENCY_FILES.has(p)) && op.dependencyChange === true)
     ) {
       return result(
         GUARDRAIL_DECISIONS.AWAITING_MASTER,
@@ -296,7 +312,15 @@ export function evaluateSingleOperation(op, { workspaceRootReal = null } = {}) {
           check.reason,
         );
       }
-      if (HUMAN_ONLY_PATHS.has(check.relPath)) {
+      const candidatePaths = Array.from(new Set([check.relPath, check.realRelPath].filter(Boolean)));
+      if (candidatePaths.some((p) => isSecretPath(p))) {
+        return result(
+          GUARDRAIL_DECISIONS.DENY,
+          'secret_access',
+          '秘密情報ファイルの削除は禁止されています',
+        );
+      }
+      if (candidatePaths.some((p) => HUMAN_ONLY_PATHS.has(p))) {
         return result(
           GUARDRAIL_DECISIONS.DENY,
           'human_only_change',

@@ -209,12 +209,33 @@ export class ApprenticeManager {
     const startedAtMs = Date.now();
     const startedAt = new Date(startedAtMs).toISOString();
 
+    // 監査されない実行を防ぐため、プロセス起動前に exec_start を確実に記録する
+    this.archiveStore.append(workspace.rootReal, {
+      kind: 'exec_start',
+      actor: `apprentice:${seatId}`,
+      runId,
+      instructionId,
+      payload: {
+        seatId,
+        adapterId: adapter.id,
+        family: adapter.family,
+        characterId,
+        command: adapter.command,
+        args,
+        cwd: workspace.rootReal,
+        envNames: Object.keys(filteredEnv),
+      },
+    });
+
     // 設計書 3.4: shell: false, stdio: ['ignore', 'pipe', 'pipe'] を厳守
+    // POSIX 環境ではプロセスグループを作成し、停止時に子孫プロセスごと終了できるようにする
+    const useProcessGroup = process.platform !== 'win32';
     const child = spawn(adapter.command, args, {
       shell: false,
       cwd: workspace.rootReal,
       env: filteredEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
+      detached: useProcessGroup,
     });
 
     const seat = {
@@ -239,6 +260,7 @@ export class ApprenticeManager {
       outputBytes: 0,
       chunkSeq: 0,
       child,
+      useProcessGroup,
       timeoutTimer: null,
       killTimer: null,
       recentChunks: [],
@@ -248,23 +270,6 @@ export class ApprenticeManager {
 
     this.seats.set(seatId, seat);
     this.activeSeatIds.add(seatId);
-
-    this.archiveStore.append(workspace.rootReal, {
-      kind: 'exec_start',
-      actor: `apprentice:${seatId}`,
-      runId,
-      instructionId,
-      payload: {
-        seatId,
-        adapterId: adapter.id,
-        family: adapter.family,
-        characterId,
-        command: adapter.command,
-        args,
-        cwd: workspace.rootReal,
-        envNames: Object.keys(filteredEnv),
-      },
-    });
 
     const handleChunk = (streamName, chunk) => {
       const text = chunk.toString('utf8');
@@ -425,20 +430,12 @@ export class ApprenticeManager {
       seat.forcedStop = true;
     }
 
-    try {
-      seat.child.kill('SIGTERM');
-    } catch {
-      // already exited
-    }
+    this.#signalSeatProcessTree(seat, 'SIGTERM');
 
     if (!seat.killTimer) {
       seat.killTimer = setTimeout(() => {
         if (!seat.finished) {
-          try {
-            seat.child.kill('SIGKILL');
-          } catch {
-            // already exited
-          }
+          this.#signalSeatProcessTree(seat, 'SIGKILL');
         }
       }, this.killGraceMs);
       if (seat.killTimer.unref) {
@@ -450,6 +447,22 @@ export class ApprenticeManager {
       ...this.#publicSeat(seat),
       stopReason: reason,
     };
+  }
+
+  #signalSeatProcessTree(seat, signal) {
+    if (seat.useProcessGroup && Number.isInteger(seat.child?.pid) && seat.child.pid > 0) {
+      try {
+        process.kill(-seat.child.pid, signal);
+        return;
+      } catch {
+        // プロセスグループが既に終了している場合は直下プロセスへのフォールバックを試す
+      }
+    }
+    try {
+      seat.child.kill(signal);
+    } catch {
+      // already exited
+    }
   }
 
   /**

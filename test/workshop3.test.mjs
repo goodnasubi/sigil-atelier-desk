@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createAppServer } from '../src/server.mjs';
 import { deriveWorkspaceKey } from '../src/archive.mjs';
+
+const ALLOW_OP = { type: 'workspace_read', path: 'README.md' };
 
 function makeTempDir(prefix = 'atelier-w3-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -334,6 +337,7 @@ test('5.2 記録庫: 追記専用性・保管の独立・ハッシュチェー�
         workspaceId: 'ws-0',
         taskPrompt: 'console.log(JSON.stringify(Object.keys(process.env)))',
         characterId: 'char-env',
+        operation: ALLOW_OP,
       }),
     });
     assert.equal(spawnRes.status, 201);
@@ -425,6 +429,7 @@ test('5.2 記録庫: 容量上限 80% 警告・100% 新規 CLI 実行停止・1 
         workspaceId: 'ws-0',
         taskPrompt: 'process.stdout.write("A".repeat(1024)); setTimeout(() => {}, 5000);',
         characterId: 'char-loud',
+        operation: ALLOW_OP,
       }),
     });
     assert.equal(spawnOver.status, 201);
@@ -447,6 +452,7 @@ test('5.2 記録庫: 容量上限 80% 警告・100% 新規 CLI 実行停止・1 
         workspaceId: 'ws-0',
         taskPrompt: 'console.log("should-not-run")',
         characterId: 'char-blocked',
+        operation: ALLOW_OP,
       }),
     });
     assert.equal(spawnBlocked.status, 507);
@@ -532,6 +538,7 @@ test('5.3 見習い運転: 同一アダプタ複数並列起動・上限超過 4
         taskPrompt: 'setTimeout(() => console.log("done1"), 5000)',
         characterId: 'cat-hat-red',
         timeoutMs: 300,
+        operation: ALLOW_OP,
       }),
     })).json();
 
@@ -543,6 +550,7 @@ test('5.3 見習い運転: 同一アダプタ複数並列起動・上限超過 4
         workspaceId: 'ws-0',
         taskPrompt: 'setTimeout(() => console.log("done2"), 5000)',
         characterId: 'cat-hat-blue',
+        operation: ALLOW_OP,
       }),
     })).json();
 
@@ -558,6 +566,7 @@ test('5.3 見習い運転: 同一アダプタ複数並列起動・上限超過 4
         workspaceId: 'ws-0',
         taskPrompt: 'console.log("overflow")',
         characterId: 'cat-hat-green',
+        operation: ALLOW_OP,
       }),
     });
     assert.equal(s3Res.status, 429);
@@ -600,6 +609,7 @@ test('5.3 見習い運転: 同一アダプタ複数並列起動・上限超過 4
         workspaceId: 'ws-0',
         taskPrompt: '$(echo INJECTED);`id`',
         characterId: 'char-safe',
+        operation: ALLOW_OP,
       }),
     });
     assert.equal(metaRes.status, 201);
@@ -639,6 +649,7 @@ test('5.4 ターミナル直接操作不可: ストリーム API は GET のみ�
         workspaceId: 'ws-0',
         taskPrompt: 'process.stdin.on("end", () => console.log("STDIN_CLOSED")); process.stdin.resume();',
         characterId: 'char-stdin',
+        operation: ALLOW_OP,
       }),
     });
     assert.equal(spawnRes.status, 201);
@@ -659,3 +670,348 @@ test('5.4 ターミナル直接操作不可: ストリーム API は GET のみ�
     await app.close();
   }
 });
+
+// =============================================================================
+// P1 レビュー指摘 回帰テスト（6 件）
+// =============================================================================
+
+test('P1-1 回帰: /api/coordinator/seats/spawn で operation を省略してもフェイルクローズ（202 awaiting_master）で起動を止める', async () => {
+  const wsDir = makeTempDir('ws-');
+  const archiveDir = makeTempDir('archive-');
+  const markerPath = path.join(wsDir, 'should-not-exist.txt');
+  const app = await startServer({
+    allowDirs: [wsDir],
+    archiveBaseDir: archiveDir,
+    adapters: [createNodeMockAdapter()],
+  });
+
+  try {
+    const res = await fetch(`${app.baseUrl}/api/coordinator/seats/spawn`, {
+      method: 'POST',
+      headers: coordHeaders(app.token),
+      body: JSON.stringify({
+        adapterId: 'mock-cli',
+        workspaceId: 'ws-0',
+        taskPrompt: `require('node:fs').writeFileSync(${JSON.stringify(markerPath)}, 'ran')`,
+        characterId: 'char-bypass',
+      }),
+    });
+    assert.equal(res.status, 202);
+    const body = await res.json();
+    assert.equal(body.decision, 'awaiting_master');
+    assert.ok(body.approvalId);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(fs.existsSync(markerPath), false);
+    assert.equal(app.server.apprenticeManager.activeSeatIds.size, 0);
+  } finally {
+    await app.close();
+  }
+});
+
+test('P1-2 回帰: 承認 ID は元の操作内容と instructionId の両方が一致する場合のみ有効（別操作・別指示へ流用不可）', async () => {
+  const wsDir = makeTempDir('ws-');
+  const archiveDir = makeTempDir('archive-');
+  const app = await startServer({ allowDirs: [wsDir], archiveBaseDir: archiveDir });
+
+  try {
+    const inst1 = await (await fetch(`${app.baseUrl}/api/workshop/instructions`, {
+      method: 'POST',
+      headers: masterHeaders(),
+      body: JSON.stringify({ workspaceId: 'ws-0', summary: '指示1' }),
+    })).json();
+    const inst2 = await (await fetch(`${app.baseUrl}/api/workshop/instructions`, {
+      method: 'POST',
+      headers: masterHeaders(),
+      body: JSON.stringify({ workspaceId: 'ws-0', summary: '指示2' }),
+    })).json();
+
+    const opA = { type: 'workspace_write_out_of_lane', path: 'one.txt', inLane: false };
+    const opB = { type: 'external_publish', target: 'npm' };
+
+    // 指示 inst1 の opA を承認待ちにする
+    const evalA = await fetch(`${app.baseUrl}/api/coordinator/guardrail/evaluate`, {
+      method: 'POST',
+      headers: coordHeaders(app.token),
+      body: JSON.stringify({ workspaceId: 'ws-0', instructionId: inst1.id, operation: opA }),
+    });
+    assert.equal(evalA.status, 202);
+    const { approvalId } = await evalA.json();
+
+    // 親方が承認
+    const approveRes = await fetch(`${app.baseUrl}/api/workshop/decisions`, {
+      method: 'POST',
+      headers: masterHeaders(),
+      body: JSON.stringify({
+        workspaceId: 'ws-0',
+        instructionId: inst1.id,
+        approvalId,
+        decision: 'approve',
+        comment: 'one.txt のみ許可',
+      }),
+    });
+    assert.equal(approveRes.status, 200);
+
+    // 別の操作（external_publish）への流用は拒否され再び awaiting_master
+    const reuseDiffOp = await fetch(`${app.baseUrl}/api/coordinator/guardrail/evaluate`, {
+      method: 'POST',
+      headers: coordHeaders(app.token),
+      body: JSON.stringify({ workspaceId: 'ws-0', instructionId: inst1.id, operation: opB, approvalId }),
+    });
+    assert.equal(reuseDiffOp.status, 202);
+    const reuseDiffOpBody = await reuseDiffOp.json();
+    assert.equal(reuseDiffOpBody.decision, 'awaiting_master');
+    assert.notEqual(reuseDiffOpBody.approvalId, approvalId);
+
+    // 別の instructionId（inst2）への流用も再び awaiting_master
+    const reuseDiffInst = await fetch(`${app.baseUrl}/api/coordinator/guardrail/evaluate`, {
+      method: 'POST',
+      headers: coordHeaders(app.token),
+      body: JSON.stringify({ workspaceId: 'ws-0', instructionId: inst2.id, operation: opA, approvalId }),
+    });
+    assert.equal(reuseDiffInst.status, 202);
+    assert.equal((await reuseDiffInst.json()).decision, 'awaiting_master');
+
+    // 同一操作・同一 instructionId なら通過
+    const sameRes = await fetch(`${app.baseUrl}/api/coordinator/guardrail/evaluate`, {
+      method: 'POST',
+      headers: coordHeaders(app.token),
+      body: JSON.stringify({ workspaceId: 'ws-0', instructionId: inst1.id, operation: opA, approvalId }),
+    });
+    assert.equal(sameRes.status, 200);
+    const sameBody = await sameRes.json();
+    assert.equal(sameBody.decision, 'allow');
+    assert.equal(sameBody.approvedByMaster, true);
+  } finally {
+    await app.close();
+  }
+});
+
+test('P1-3 回帰: ワークスペース内シンボリックリンクの実体パスにも秘密情報・人間専用・要承認判定を適用する', async () => {
+  const wsDir = makeTempDir('ws-');
+  const archiveDir = makeTempDir('archive-');
+  fs.mkdirSync(path.join(wsDir, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(wsDir, '.env'), 'SECRET=1\n');
+  fs.writeFileSync(path.join(wsDir, 'src', 'limits.rs'), '// limits\n');
+  fs.writeFileSync(path.join(wsDir, 'src', 'ast.rs'), '// ast\n');
+  fs.symlinkSync(path.join(wsDir, '.env'), path.join(wsDir, 'public.txt'));
+  fs.symlinkSync(path.join(wsDir, 'src', 'limits.rs'), path.join(wsDir, 'alias.rs'));
+  fs.symlinkSync(path.join(wsDir, 'src', 'ast.rs'), path.join(wsDir, 'ast_alias.rs'));
+
+  const app = await startServer({ allowDirs: [wsDir], archiveBaseDir: archiveDir });
+  try {
+    // public.txt -> .env の読み取りは 403 deny
+    const readEnvAlias = await fetch(`${app.baseUrl}/api/coordinator/guardrail/evaluate`, {
+      method: 'POST',
+      headers: coordHeaders(app.token),
+      body: JSON.stringify({
+        workspaceId: 'ws-0',
+        operation: { type: 'workspace_read', path: 'public.txt' },
+      }),
+    });
+    assert.equal(readEnvAlias.status, 403);
+
+    // alias.rs -> src/limits.rs のレーン内書き込みは 403 deny
+    const writeLimitsAlias = await fetch(`${app.baseUrl}/api/coordinator/guardrail/evaluate`, {
+      method: 'POST',
+      headers: coordHeaders(app.token),
+      body: JSON.stringify({
+        workspaceId: 'ws-0',
+        operation: { type: 'workspace_write', path: 'alias.rs', inLane: true },
+      }),
+    });
+    assert.equal(writeLimitsAlias.status, 403);
+
+    // ast_alias.rs -> src/ast.rs のレーン内書き込みは 202 awaiting_master
+    const writeAstAlias = await fetch(`${app.baseUrl}/api/coordinator/guardrail/evaluate`, {
+      method: 'POST',
+      headers: coordHeaders(app.token),
+      body: JSON.stringify({
+        workspaceId: 'ws-0',
+        operation: { type: 'workspace_write', path: 'ast_alias.rs', inLane: true },
+      }),
+    });
+    assert.equal(writeAstAlias.status, 202);
+    assert.equal((await writeAstAlias.json()).decision, 'awaiting_master');
+  } finally {
+    await app.close();
+  }
+});
+
+test('P1-4 回帰: 見習い停止時に直下 CLI だけでなく子孫プロセスも終了させる', async () => {
+  const wsDir = makeTempDir('ws-');
+  const archiveDir = makeTempDir('archive-');
+  const pidFile = path.join(wsDir, 'grandchild.pid');
+  const app = await startServer({
+    allowDirs: [wsDir],
+    archiveBaseDir: archiveDir,
+    killGraceMs: 200,
+    adapters: [createNodeMockAdapter()],
+  });
+
+  try {
+    const childScript = `
+      const { spawn } = require('node:child_process');
+      const fs = require('node:fs');
+      const gc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+      fs.writeFileSync(${JSON.stringify(pidFile)}, String(gc.pid));
+      setInterval(() => {}, 1000);
+    `;
+    const spawnRes = await fetch(`${app.baseUrl}/api/coordinator/seats/spawn`, {
+      method: 'POST',
+      headers: coordHeaders(app.token),
+      body: JSON.stringify({
+        adapterId: 'mock-cli',
+        workspaceId: 'ws-0',
+        taskPrompt: childScript,
+        characterId: 'char-tree',
+        operation: ALLOW_OP,
+      }),
+    });
+    assert.equal(spawnRes.status, 201);
+    const seat = await spawnRes.json();
+
+    // 孫プロセスの PID ファイルが書かれるのを待つ
+    const deadline = Date.now() + 3000;
+    while (!fs.existsSync(pidFile) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.ok(fs.existsSync(pidFile));
+    const grandchildPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
+
+    // 席を停止
+    const stopRes = await fetch(`${app.baseUrl}/api/workshop/seats/${seat.seatId}/stop`, {
+      method: 'POST',
+      headers: masterHeaders(),
+      body: JSON.stringify({}),
+    });
+    assert.equal(stopRes.status, 200);
+
+    // 孫プロセスが終了するのを待つ
+    let alive = true;
+    const stopDeadline = Date.now() + 3000;
+    while (alive && Date.now() < stopDeadline) {
+      try {
+        process.kill(grandchildPid, 0);
+        await new Promise((r) => setTimeout(r, 50));
+      } catch {
+        alive = false;
+      }
+    }
+    assert.equal(alive, false, '孫プロセスが停止後も生存しています');
+  } finally {
+    await app.close();
+  }
+});
+
+test('P1-5 回帰: exec_start の記録失敗時にプロセスを起動・残留させず activeSeatIds も汚染しない', async () => {
+  const wsDir = makeTempDir('ws-');
+  const archiveDir = makeTempDir('archive-');
+  const markerPath = path.join(wsDir, 'unaudited.txt');
+  const app = await startServer({
+    allowDirs: [wsDir],
+    archiveBaseDir: archiveDir,
+    adapters: [createNodeMockAdapter()],
+  });
+
+  try {
+    // exec_start 書き込み時のみ失敗を模擬
+    const origAppend = app.server.archiveStore.append.bind(app.server.archiveStore);
+    app.server.archiveStore.append = (wsRoot, record) => {
+      if (record.kind === 'exec_start') {
+        throw new Error('simulated ENOSPC');
+      }
+      return origAppend(wsRoot, record);
+    };
+
+    const res = await fetch(`${app.baseUrl}/api/coordinator/seats/spawn`, {
+      method: 'POST',
+      headers: coordHeaders(app.token),
+      body: JSON.stringify({
+        adapterId: 'mock-cli',
+        workspaceId: 'ws-0',
+        taskPrompt: `require('node:fs').writeFileSync(${JSON.stringify(markerPath)}, 'ran')`,
+        characterId: 'char-fail-record',
+        operation: ALLOW_OP,
+      }),
+    });
+    assert.equal(res.status, 500);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(fs.existsSync(markerPath), false, '開始記録失敗後に CLI が実行されています');
+    assert.equal(app.server.apprenticeManager.activeSeatIds.size, 0, 'activeSeatIds に席が残留しています');
+  } finally {
+    await app.close();
+  }
+});
+
+test('P1-6 回帰: 通常 CLI 起動時に 0600 権限のトークンファイルへ司令塔トークンを安全に引き渡し、認証に使える', async () => {
+  const wsDir = makeTempDir('ws-');
+  const tokenDir = makeTempDir('token-');
+  const tokenFile = path.join(tokenDir, 'coordinator.token');
+
+  const child = spawn(
+    process.execPath,
+    [
+      path.resolve('src/server.mjs'),
+      '--allow-dir',
+      wsDir,
+      '--host',
+      '127.0.0.1',
+      '--port',
+      '0',
+      '--coordinator-token-file',
+      tokenFile,
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (d) => {
+    stdout += d.toString('utf8');
+  });
+  child.stderr.on('data', (d) => {
+    stderr += d.toString('utf8');
+  });
+
+  try {
+    const deadline = Date.now() + 5000;
+    let baseUrl = null;
+    while (!baseUrl && Date.now() < deadline) {
+      const m = stdout.match(/http:\/\/127\.0\.0\.1:(\d+)/);
+      if (m) {
+        baseUrl = `http://127.0.0.1:${m[1]}`;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.ok(baseUrl, `サーバー起動ログが取得できませんでした: stdout=${stdout} stderr=${stderr}`);
+    assert.ok(fs.existsSync(tokenFile), 'トークンファイルが作成されていません');
+
+    const stat = fs.statSync(tokenFile);
+    if (process.platform !== 'win32') {
+      assert.equal(stat.mode & 0o777, 0o600, 'トークンファイルの権限が 0600 ではありません');
+    }
+
+    const token = fs.readFileSync(tokenFile, 'utf8').trim();
+    assert.ok(token.length >= 32);
+    // トークン自体は標準出力に露出しないこと
+    assert.ok(!stdout.includes(token), 'トークン値が標準出力に露出しています');
+
+    // 読み取ったトークンで司令塔 API に認証できること
+    const res = await fetch(`${baseUrl}/api/coordinator/guardrail/evaluate`, {
+      method: 'POST',
+      headers: coordHeaders(token),
+      body: JSON.stringify({
+        workspaceId: 'ws-0',
+        operation: ALLOW_OP,
+      }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).decision, 'allow');
+  } finally {
+    child.kill('SIGTERM');
+    await new Promise((resolve) => child.once('close', resolve));
+  }
+});
+

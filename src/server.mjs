@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
@@ -117,6 +118,7 @@ export function parseCliArgs(argv) {
   let host = '127.0.0.1';
   let port = 8080;
   let sigilBin = 'sigil';
+  let coordinatorTokenFile = null;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -145,14 +147,41 @@ export function parseCliArgs(argv) {
         throw new Error('--sigil-bin には実行ファイルパスを指定してください');
       }
       sigilBin = value;
+    } else if (arg === '--coordinator-token-file') {
+      const value = argv[++i];
+      if (!value) {
+        throw new Error('--coordinator-token-file にはファイルパスを指定してください');
+      }
+      coordinatorTokenFile = value;
     } else if (arg === '--help' || arg === '-h') {
-      return { help: true, allowDirs, host, port, sigilBin };
+      return { help: true, allowDirs, host, port, sigilBin, coordinatorTokenFile };
     } else {
       throw new Error(`不明なオプションです: ${arg}`);
     }
   }
 
-  return { help: false, allowDirs, host, port, sigilBin };
+  return { help: false, allowDirs, host, port, sigilBin, coordinatorTokenFile };
+}
+
+function writeCoordinatorTokenFile(filePath, token) {
+  const resolved = path.resolve(filePath);
+  const dir = path.dirname(resolved);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    const st = fs.lstatSync(resolved);
+    if (st.isSymbolicLink()) {
+      throw new Error(`司令塔トークンファイルにシンボリックリンクは指定できません: ${resolved}`);
+    }
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') {
+      throw err;
+    }
+  }
+  fs.writeFileSync(resolved, `${token}\n`, { encoding: 'utf8', mode: 0o600 });
+  if (process.platform !== 'win32') {
+    fs.chmodSync(resolved, 0o600);
+  }
+  return resolved;
 }
 
 /**
@@ -175,11 +204,16 @@ export function createAppServer({
   maxConcurrentApprentices,
   killGraceMs,
   coordinatorToken,
+  coordinatorTokenFile,
 } = {}) {
   const registry = new WorkspaceRegistry(allowDirs);
   const limiter = new ConcurrencyLimiter(maxConcurrent);
   const checkStore = new CheckStore();
-  const token = coordinatorToken || crypto.randomBytes(32).toString('hex');
+  const envToken = typeof process.env.ATELIER_COORDINATOR_TOKEN === 'string' && process.env.ATELIER_COORDINATOR_TOKEN.length > 0
+    ? process.env.ATELIER_COORDINATOR_TOKEN
+    : null;
+  const token = coordinatorToken || envToken || crypto.randomBytes(32).toString('hex');
+  const writtenTokenFile = coordinatorTokenFile ? writeCoordinatorTokenFile(coordinatorTokenFile, token) : null;
 
   const archiveStore = new ArchiveStore({
     ...(archiveBaseDir !== undefined ? { baseDir: archiveBaseDir } : {}),
@@ -322,18 +356,16 @@ export function createAppServer({
         if (pathname === '/api/coordinator/seats/spawn' && method === 'POST') {
           const body = await readJsonBody(req);
           const ws = coordinator.resolveWorkspaceStrict(body.workspaceId);
-          if (body.operation !== undefined) {
-            const evalResult = coordinator.evaluateOperation({
-              workspaceId: ws.id,
-              instructionId: body.instructionId ?? null,
-              operation: body.operation,
-              summary: body.summary ?? null,
-              approvalId: body.approvalId ?? null,
-            });
-            if (evalResult.decision === GUARDRAIL_DECISIONS.AWAITING_MASTER) {
-              sendJson(res, 202, evalResult, { maxResponseBytes });
-              return;
-            }
+          const evalResult = coordinator.evaluateOperation({
+            workspaceId: ws.id,
+            instructionId: body.instructionId ?? null,
+            operation: body.operation,
+            summary: body.summary ?? null,
+            approvalId: body.approvalId ?? null,
+          });
+          if (evalResult.decision === GUARDRAIL_DECISIONS.AWAITING_MASTER) {
+            sendJson(res, 202, evalResult, { maxResponseBytes });
+            return;
           }
           const seat = apprenticeManager.spawnSeat({
             adapterId: body.adapterId,
@@ -833,6 +865,7 @@ export function createAppServer({
   });
 
   server.coordinatorToken = token;
+  server.coordinatorTokenFile = writtenTokenFile;
   server.archiveStore = archiveStore;
   server.apprenticeManager = apprenticeManager;
   server.coordinator = coordinator;
@@ -847,23 +880,35 @@ export function createAppServer({
       }
     }
     coordinator.sseClients.clear();
+    if (writtenTokenFile) {
+      try {
+        fs.unlinkSync(writtenTokenFile);
+      } catch {
+        // ignore
+      }
+    }
   });
 
   return server;
 }
 
 function printUsage() {
-  console.log(`Sigil Atelier 先行原型（段1 仕様表示＋段2 仕様差分＋段3 検証結果・工房段 (ii)・暫定構成）
+  console.log(`Sigil Atelier 先行原型（段1 仕様表示＋段2 仕様差分＋段3 検証結果・工房段 (iii-b)）
 
 使い方:
   node src/server.mjs [オプション]
 
 オプション:
-  --allow-dir <dir>   許可するワークスペースディレクトリ（複数指定可、未指定時はカレントディレクトリ）
-  --host <host>       待ち受けホスト（既定: 127.0.0.1）
-  --port <port>       待ち受けポート（既定: 8080）
-  --sigil-bin <path>  sigil 実行ファイルのパス（既定: sigil）
-  -h, --help          このヘルプを表示
+  --allow-dir <dir>                許可するワークスペースディレクトリ（複数指定可、未指定時はカレントディレクトリ）
+  --host <host>                    待ち受けホスト（既定: 127.0.0.1）
+  --port <port>                    待ち受けポート（既定: 8080）
+  --sigil-bin <path>               sigil 実行ファイルのパス（既定: sigil）
+  --coordinator-token-file <path>  司令塔認証トークンの書き出し先ファイル（0600 権限、既定: ~/.sigil-atelier/coordinator.token）
+  -h, --help                       このヘルプを表示
+
+環境変数:
+  ATELIER_COORDINATOR_TOKEN        司令塔認証トークンを明示指定（未指定時はランダム生成）
+  ATELIER_COORDINATOR_TOKEN_FILE   司令塔認証トークンの書き出し先ファイル
 `);
 }
 
@@ -874,14 +919,27 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       printUsage();
       process.exit(0);
     }
+    const tokenFilePath = args.coordinatorTokenFile
+      || process.env.ATELIER_COORDINATOR_TOKEN_FILE
+      || path.join(os.homedir(), '.sigil-atelier', 'coordinator.token');
     const server = createAppServer({
       allowDirs: args.allowDirs,
       sigilBin: args.sigilBin,
+      coordinatorToken: process.env.ATELIER_COORDINATOR_TOKEN || undefined,
+      coordinatorTokenFile: tokenFilePath,
     });
+    const shutdown = () => {
+      server.close(() => process.exit(0));
+    };
+    process.once('SIGINT', shutdown);
+    process.once('SIGTERM', shutdown);
     server.listen(args.port, args.host, () => {
       const addr = server.address();
       const boundPort = typeof addr === 'object' && addr ? addr.port : args.port;
-      console.log(`Sigil Atelier 先行原型（工房段 (ii)・暫定構成）を起動しました: http://${args.host}:${boundPort}`);
+      console.log(`Sigil Atelier 先行原型（工房段 (iii-b)）を起動しました: http://${args.host}:${boundPort}`);
+      if (server.coordinatorTokenFile) {
+        console.log(`司令塔トークンファイル（0600）: ${server.coordinatorTokenFile}`);
+      }
     });
   } catch (err) {
     console.error(`起動エラー: ${err instanceof Error ? err.message : String(err)}`);

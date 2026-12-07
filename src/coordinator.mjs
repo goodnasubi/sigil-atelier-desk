@@ -19,6 +19,22 @@ export const VALID_INSTRUCTION_TRANSITIONS = Object.freeze({
   failed: new Set(),
 });
 
+function canonicalizeValue(value) {
+  if (value === null || value === undefined) {
+    return String(value);
+  }
+  if (typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalizeValue(item)).join(',')}]`;
+  }
+  const keys = Object.keys(value)
+    .filter((k) => value[k] !== undefined)
+    .sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalizeValue(value[k])}`).join(',')}}`;
+}
+
 /**
  * 司令塔向けエンドポイントの Bearer トークン認証を検証する（設計書 3.2）。
  * 未認証は 401、不正トークンは 403 を返す。
@@ -302,15 +318,23 @@ export class WorkshopCoordinator {
       throw new HttpError(403, evaluation.reason, 'GUARDRAIL_DENIED');
     }
 
-    // 親方の所で止まる: 既に親方が明示承認済みの approvalId がある場合のみ通過
+    // 親方の所で止まる: 既に親方が明示承認済みの approvalId が、同一ワークスペース・同一指示・同一操作に一致する場合のみ通過
     if (evaluation.decision === GUARDRAIL_DECISIONS.AWAITING_MASTER) {
+      const normalizedInstructionId = instructionId ?? null;
+      const operationFingerprint = canonicalizeValue(operation);
       if (approvalId) {
         const existing = this.approvals.get(approvalId);
-        if (existing && existing.workspaceId === ws.id && existing.status === 'approved') {
+        if (
+          existing &&
+          existing.workspaceId === ws.id &&
+          existing.status === 'approved' &&
+          existing.instructionId === normalizedInstructionId &&
+          existing.operationFingerprint === operationFingerprint
+        ) {
           this.archiveStore.append(ws.rootReal, {
             kind: 'guardrail_event',
             actor: 'atelier',
-            instructionId,
+            instructionId: normalizedInstructionId,
             payload: {
               decision: 'approved_by_master',
               approvalId,
@@ -334,11 +358,12 @@ export class WorkshopCoordinator {
       const approval = {
         approvalId: newApprovalId,
         workspaceId: ws.id,
-        instructionId,
+        instructionId: normalizedInstructionId,
         category: evaluation.category,
         reason: evaluation.reason,
         summary: summary || evaluation.reason,
         operation,
+        operationFingerprint,
         status: 'awaiting_master',
         createdAt: new Date().toISOString(),
         decidedAt: null,
