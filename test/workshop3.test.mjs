@@ -1015,3 +1015,136 @@ test('P1-6 回帰: 通常 CLI 起動時に 0600 権限のトークンファイ�
   }
 });
 
+test('回帰 P1: server.shutdown() は SIGTERM 無視の見習いを SIGKILL して exec_end 記録まで完了してから終了する', async () => {
+  const wsDir = makeTempDir('ws-');
+  const archiveDir = makeTempDir('archive-');
+  const pidFile = path.join(wsDir, 'stubborn.pid');
+  const app = await startServer({
+    allowDirs: [wsDir],
+    archiveBaseDir: archiveDir,
+    killGraceMs: 200,
+    adapters: [createNodeMockAdapter()],
+  });
+
+  try {
+    const script = `
+      const fs = require('node:fs');
+      process.on('SIGTERM', () => {});
+      fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+      setInterval(() => {}, 1000);
+    `;
+    const spawnRes = await fetch(`${app.baseUrl}/api/coordinator/seats/spawn`, {
+      method: 'POST',
+      headers: coordHeaders(app.token),
+      body: JSON.stringify({
+        adapterId: 'mock-cli',
+        workspaceId: 'ws-0',
+        taskPrompt: script,
+        characterId: 'char-stubborn',
+        operation: ALLOW_OP,
+      }),
+    });
+    assert.equal(spawnRes.status, 201);
+    const seat = await spawnRes.json();
+
+    for (let i = 0; i < 40 && !fs.existsSync(pidFile); i += 1) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.ok(fs.existsSync(pidFile));
+    const childPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    assert.ok(Number.isInteger(childPid) && childPid > 0);
+
+    // shutdown() 完了時点で強制終了と exec_end 記録まで完了していること
+    await app.server.shutdown();
+
+    let alive = true;
+    try {
+      process.kill(childPid, 0);
+    } catch (err) {
+      if (err && err.code === 'ESRCH') {
+        alive = false;
+      }
+    }
+    assert.equal(alive, false, 'SIGTERM 無視の見習いプロセスが強制終了されていること');
+
+    const endRecs = app.server.archiveStore.query(fs.realpathSync(wsDir), { kind: 'exec_end' });
+    const found = endRecs.records.find((r) => r.payload.seatId === seat.seatId);
+    assert.ok(found, 'exec_end が記録庫に記録されていること');
+    assert.equal(found.payload.forcedStop, true);
+  } finally {
+    await app.server.shutdown();
+  }
+});
+
+test('回帰 P2: 通常 CLI 起動で /api/coordinator/events に SSE 接続があっても SIGTERM で速やかに終了しトークンファイルも削除される', async () => {
+  const wsDir = makeTempDir('ws-');
+  const tokenDir = makeTempDir('token-');
+  const tokenFile = path.join(tokenDir, 'coordinator.token');
+
+  const child = spawn(
+    process.execPath,
+    [
+      path.resolve('src/server.mjs'),
+      '--allow-dir',
+      wsDir,
+      '--port',
+      '0',
+      '--coordinator-token-file',
+      tokenFile,
+    ],
+    {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, ATELIER_COORDINATOR_TOKEN: '' },
+    },
+  );
+
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (d) => {
+    stdout += d.toString('utf8');
+  });
+  child.stderr.on('data', (d) => {
+    stderr += d.toString('utf8');
+  });
+
+  const controller = new AbortController();
+  try {
+    const deadline = Date.now() + 5000;
+    let baseUrl = null;
+    while (!baseUrl && Date.now() < deadline) {
+      const m = stdout.match(/http:\/\/127\.0\.0\.1:(\d+)/);
+      if (m) {
+        baseUrl = `http://127.0.0.1:${m[1]}`;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.ok(baseUrl, `サーバー起動ログが取得できませんでした: stdout=${stdout} stderr=${stderr}`);
+    const token = fs.readFileSync(tokenFile, 'utf8').trim();
+
+    // SSE 接続を開いたまま維持する
+    const sseRes = await fetch(`${baseUrl}/api/coordinator/events`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    });
+    assert.equal(sseRes.status, 200);
+
+    // クライアント側から SSE を閉じずに SIGTERM を送信
+    const exitPromise = new Promise((resolve) => child.once('exit', (code, sig) => resolve({ code, sig })));
+    child.kill('SIGTERM');
+
+    const result = await Promise.race([
+      exitPromise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('SSE 接続中の SIGTERM でサーバーが終了しませんでした')), 4000)),
+    ]);
+    assert.equal(result.code, 0);
+    assert.equal(fs.existsSync(tokenFile), false, '終了時にトークンファイルが削除されていること');
+  } finally {
+    controller.abort();
+    if (child.exitCode === null) {
+      child.kill('SIGKILL');
+      await new Promise((resolve) => child.once('close', resolve));
+    }
+  }
+});
+

@@ -238,6 +238,11 @@ export class ApprenticeManager {
       detached: useProcessGroup,
     });
 
+    let resolveDone = () => {};
+    const donePromise = new Promise((resolve) => {
+      resolveDone = resolve;
+    });
+
     const seat = {
       seatId,
       runId,
@@ -266,6 +271,8 @@ export class ApprenticeManager {
       recentChunks: [],
       subscribers: new Set(),
       finished: false,
+      donePromise,
+      resolveDone,
     };
 
     this.seats.set(seatId, seat);
@@ -399,6 +406,7 @@ export class ApprenticeManager {
         ...endPayload,
         status: seat.status,
       });
+      seat.resolveDone();
     };
 
     child.on('error', (err) => finalize(null, null, err));
@@ -521,6 +529,59 @@ export class ApprenticeManager {
         this.stopSeat(seatId, { reason: 'server_shutdown', forcedStop: true });
       } catch {
         // ignore
+      }
+    }
+  }
+
+  /**
+   * 全席の SSE ストリーム購読を終了する。
+   */
+  closeAllSubscribers() {
+    for (const seat of this.seats.values()) {
+      for (const res of seat.subscribers) {
+        try {
+          res.end();
+        } catch {
+          // ignore
+        }
+      }
+      seat.subscribers.clear();
+    }
+  }
+
+  /**
+   * 実行中の全見習いプロセスを停止し、猶予超過時の強制終了および exec_end 記録の完了まで待つ。
+   */
+  async stopAllAndWait() {
+    const targetSeats = [];
+    for (const seatId of [...this.activeSeatIds]) {
+      const seat = this.seats.get(seatId);
+      if (seat && !seat.finished) {
+        targetSeats.push(seat);
+      }
+      try {
+        this.stopSeat(seatId, { reason: 'server_shutdown', forcedStop: true });
+      } catch {
+        // ignore
+      }
+    }
+    if (targetSeats.length === 0) {
+      return;
+    }
+
+    // SIGTERM 無視時の killGraceMs 後の SIGKILL と close/exec_end 記録までイベントループを維持する
+    const maxWaitMs = this.killGraceMs + 3_000;
+    let fallbackTimer = null;
+    try {
+      await Promise.race([
+        Promise.all(targetSeats.map((s) => s.donePromise)),
+        new Promise((resolve) => {
+          fallbackTimer = setTimeout(resolve, maxWaitMs);
+        }),
+      ]);
+    } finally {
+      if (fallbackTimer) {
+        clearTimeout(fallbackTimer);
       }
     }
   }

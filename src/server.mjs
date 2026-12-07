@@ -870,8 +870,7 @@ export function createAppServer({
   server.apprenticeManager = apprenticeManager;
   server.coordinator = coordinator;
 
-  server.on('close', () => {
-    apprenticeManager.stopAll();
+  const closeAllSseConnections = () => {
     for (const res of coordinator.sseClients) {
       try {
         res.end();
@@ -880,6 +879,10 @@ export function createAppServer({
       }
     }
     coordinator.sseClients.clear();
+    apprenticeManager.closeAllSubscribers();
+  };
+
+  const cleanupTokenFile = () => {
     if (writtenTokenFile) {
       try {
         fs.unlinkSync(writtenTokenFile);
@@ -887,6 +890,37 @@ export function createAppServer({
         // ignore
       }
     }
+  };
+
+  let shutdownPromise = null;
+  server.shutdown = () => {
+    if (shutdownPromise) {
+      return shutdownPromise;
+    }
+    shutdownPromise = (async () => {
+      // server.close() の完了を待つ前に SSE 接続と見習い停止を開始する
+      closeAllSseConnections();
+      const stopPromise = apprenticeManager.stopAllAndWait();
+      const closePromise = new Promise((resolve) => {
+        if (!server.listening) {
+          resolve();
+          return;
+        }
+        server.close(() => resolve());
+        if (typeof server.closeIdleConnections === 'function') {
+          server.closeIdleConnections();
+        }
+      });
+      await Promise.all([closePromise, stopPromise]);
+      cleanupTokenFile();
+    })();
+    return shutdownPromise;
+  };
+
+  server.on('close', () => {
+    closeAllSseConnections();
+    apprenticeManager.stopAll();
+    cleanupTokenFile();
   });
 
   return server;
@@ -929,7 +963,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       coordinatorTokenFile: tokenFilePath,
     });
     const shutdown = () => {
-      server.close(() => process.exit(0));
+      server.shutdown().finally(() => process.exit(0));
     };
     process.once('SIGINT', shutdown);
     process.once('SIGTERM', shutdown);
