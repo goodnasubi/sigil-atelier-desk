@@ -107,6 +107,18 @@ test('部品検査（墨壺）の描画: 状態・仕様一覧・検査結果・
   assert.match(text[1], /Verified/);
   assert.match(text[1], /build123d 0\.14\.0/);
   assert.match(text[1], /再現性/);
+  // 表は種類ごとのクラスを持ち、CSS が列幅を固定できる（スマホ幅で列が潰れないため、Issue #19）
+  for (const kind of ['signature', 'verify', 'artifacts', 'spec']) {
+    assert.ok(container.findAll(hasClass(`sumi-table-${kind}`)).length > 0, `sumi-table-${kind} がある`);
+  }
+});
+
+test('部品検査（墨壺）の CSS: スマホ幅で横はみ出し・チップの縦割れを防ぐ指定がある', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'style.css'), 'utf8');
+  assert.match(css, /\.sumitsubo-container \{[^}]*grid-template-columns: minmax\(0, 1fr\)/);
+  assert.match(css, /\.sumi-badge \{[^}]*white-space: nowrap/);
+  assert.match(css, /\.sumi-table \{[^}]*table-layout: fixed/);
+  assert.match(css, /\.sumi-details \.check-diag \{[^}]*overflow-wrap: anywhere/);
 });
 
 test('部品検査（墨壺）の描画: 出所証明なし・result.json 欠落', async (t) => {
