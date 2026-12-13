@@ -480,6 +480,10 @@ workspaceSelect.addEventListener('change', () => {
 
 reloadBtn.addEventListener('click', () => {
   fetchSpecTree(workspaceSelect.value);
+  // 部品検査（墨壺）を表示中なら、検査結果・検証結果も読み直す
+  if (!sumitsuboLayout.classList.contains('hidden')) {
+    loadSumitsuboView(sumitsuboContainer, sumitsuboBanner, workspaceSelect.value);
+  }
 });
 
 filterInput.addEventListener('input', () => {

@@ -61,7 +61,9 @@ export function readPartJson(absPath, { maxBytes = MAX_SUMITSUBO_JSON_BYTES } = 
   let fd;
   try {
     // O_NOFOLLOW: 最後の要素がシンボリックリンクなら開かない（lstat と open の間の差し替えも防ぐ）
-    fd = fs.openSync(absPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+    // O_NONBLOCK: 書き手のいない FIFO などで open が待機しないようにする（種別は直後の fstat で拒否する）
+    fd = fs.openSync(absPath,
+      fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
   } catch (err) {
     if (err && err.code === 'ENOENT') {
       return { missing: true };

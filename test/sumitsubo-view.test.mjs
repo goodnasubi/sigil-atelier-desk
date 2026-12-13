@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createAppServer } from '../src/server.mjs';
 import { deepEqual, loadSumitsuboParts, normalizeStatus, readPartJson, specRows } from '../src/sumitsubo-view.mjs';
@@ -235,6 +236,18 @@ test('安全境界: シンボリックリンク・大きすぎるファイル・
     const { ws } = makeWorkspace(tt, []);
     fs.rmSync(path.join(ws, 'sumitsubo'), { recursive: true });
     assert.deepEqual(loadSumitsuboParts(ws), { found: false, truncated: false, parts: [], skipped: [] });
+  });
+  await t.test('result.json が書き手のいない FIFO でも待機せず拒否する', { skip: process.platform === 'win32' }, (tt) => {
+    const { ws } = makeWorkspace(tt, ['pass']);
+    const target = path.join(ws, 'sumitsubo', 'pass', 'result.json');
+    fs.rmSync(target);
+    const made = spawnSync('mkfifo', [target]);
+    if (made.status !== 0) {
+      tt.skip('mkfifo が使えない');
+      return;
+    }
+    const p = loadSumitsuboParts(ws).parts[0];
+    assert.ok(p.errors[0].includes('通常ファイルではありません'), JSON.stringify(p.errors));
   });
   await t.test('readPartJson: 配列やディレクトリは拒否', (tt) => {
     const { base } = makeWorkspace(tt, []);
