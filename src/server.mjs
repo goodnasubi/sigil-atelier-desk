@@ -36,6 +36,7 @@ import {
   runSigilCheck,
 } from './check-result.mjs';
 import { ArchiveStore } from './archive.mjs';
+import { loadSumitsuboParts } from './sumitsubo-view.mjs';
 import { ApprenticeManager, createDefaultAdapters } from './apprentice-runner.mjs';
 import {
   WorkshopCoordinator,
@@ -55,6 +56,7 @@ const STATIC_ASSETS = new Map([
   ['/style.css', { file: 'style.css', contentType: 'text/css; charset=utf-8' }],
   ['/design.js', { file: 'design.js', contentType: 'application/javascript; charset=utf-8' }],
   ['/app.js', { file: 'app.js', contentType: 'application/javascript; charset=utf-8' }],
+  ['/sumitsubo.js', { file: 'sumitsubo.js', contentType: 'application/javascript; charset=utf-8' }],
 ]);
 
 const SECURITY_HEADERS = {
@@ -801,6 +803,26 @@ export function createAppServer({
         } finally {
           release();
         }
+        return;
+      }
+
+      if (pathname === '/api/sumitsubo') {
+        // 検品室「部品検査（墨壺）」: sumitsubo/<部品>/ の JSON を読み取り専用で返す（署名は再検証しない）
+        const ws = registry.get(url.searchParams.get('workspace'));
+        const loaded = loadSumitsuboParts(ws.rootReal);
+        sendJson(
+          res,
+          200,
+          {
+            provisional: true,
+            stage: 'sumitsubo-stage-4',
+            workspace: { id: ws.id, name: ws.name },
+            dir: 'sumitsubo',
+            note: 'Atelier は署名を再検証しません。attest.py verify の結果を表示し、今のファイルと合わない結果は未検証と表示します。',
+            ...loaded,
+          },
+          { isHead, maxResponseBytes },
+        );
         return;
       }
 
