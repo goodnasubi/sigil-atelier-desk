@@ -336,23 +336,35 @@ body {
 
 /* 検品室「部品検査（墨壺）」 */
 .sumitsubo-layout { padding: 16px; }
-.sumitsubo-container { display: grid; gap: 16px; }
+.sumitsubo-container { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.sumi-part { min-width: 0; }
+.sumi-part h3, .sumi-part > .mono, .sumi-part .check-kind, .sumi-part .check-note { overflow-wrap: anywhere; }
 .sumi-row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
 .sumi-labeled { display: inline-flex; gap: 6px; align-items: center; }
 .sumi-label { color: var(--muted); font-size: 0.9em; }
-.sumi-badge { font-weight: 600; padding: 2px 8px; border-radius: 10px; border: 1px solid currentColor; }
+.sumi-badge { display: inline-block; white-space: nowrap; font-weight: 600; padding: 2px 8px; border-radius: 10px; border: 1px solid currentColor; }
 .sumi-badge-pass { color: #0b6b2d; background: #dff5e5; }
 .sumi-badge-fail { color: #9b1c1c; background: #fde4e4; }
 .sumi-badge-unverified { color: #555; background: #eee; }
 .sumi-block { border-top: 1px solid var(--border); margin-top: 12px; padding-top: 8px; }
 .sumi-block h4 { margin: 0 0 6px; }
 .sumi-sub { margin: 8px 0 4px; font-weight: 600; }
-.sumi-table { border-collapse: collapse; width: 100%; font-size: 0.9em; }
+.sumi-table { border-collapse: collapse; table-layout: fixed; width: 100%; font-size: 0.9em; }
 .sumi-table th, .sumi-table td { border: 1px solid var(--border); padding: 4px 6px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
 .sumi-table th { background: var(--bg); }
+/* 列幅は表の種類ごとに固定する。自動配置だと長い宣言値に引かれて節・項目の列が潰れる（スマホ幅） */
+.sumi-table-signature th:first-child { width: 38%; }
+.sumi-table-verify th:nth-child(1) { width: 30%; }
+.sumi-table-verify th:nth-child(2) { width: 22%; }
+.sumi-table-artifacts th:nth-child(1) { width: 14%; }
+.sumi-table-artifacts th:nth-child(2) { width: 34%; }
+.sumi-table-artifacts th:nth-child(3) { width: 18%; }
+.sumi-table-spec th:nth-child(1) { width: 24%; }
+.sumi-table-spec th:nth-child(2) { width: 34%; }
 .sumi-warn { color: var(--warn-text); }
 .sumi-error { color: var(--err-text); }
 .sumi-details summary { cursor: pointer; color: var(--muted); font-size: 0.9em; }
+.sumi-details .check-diag { overflow-wrap: anywhere; }
 
 /* 工房の入口と各階の詳細 */
 .house-page {

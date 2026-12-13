@@ -43,8 +43,8 @@ function labeled(label, status) {
   return wrap;
 }
 
-function table(headers, rows) {
-  const t = el('table', 'sumi-table');
+function table(headers, rows, kind) {
+  const t = el('table', kind ? `sumi-table sumi-table-${kind}` : 'sumi-table');
   const thead = el('thead');
   const tr = el('tr');
   for (const h of headers) {
@@ -96,12 +96,13 @@ function renderProvenance(part) {
           ['鍵 ID', s.keyId ?? '（なし）'],
           ['検証時刻の区間（UTC）', at],
         ],
+        'signature',
       ),
     );
   }
   if (Array.isArray(p.checks) && p.checks.length > 0) {
     card.appendChild(el('p', 'sumi-sub', '照合の内訳（attest.py verify）'));
-    card.appendChild(table(['照合', '結果', '理由'], p.checks.map((c) => [c.id, badge(c.status), c.reason ?? ''])));
+    card.appendChild(table(['照合', '結果', '理由'], p.checks.map((c) => [c.id, badge(c.status), c.reason ?? '']), 'verify'));
   }
   if (part.manifest) {
     const m = part.manifest;
@@ -110,6 +111,7 @@ function renderProvenance(part) {
       table(
         ['形式', 'ファイル', 'バイト数', 'SHA-256'],
         m.artifacts.map((a) => [a.format, a.name, a.bytes ?? '', el('span', 'mono', shortHash(a.sha256))]),
+        'artifacts',
       ),
     );
     const pk = m.backend.packages || {};
@@ -143,7 +145,7 @@ function renderSpec(part) {
     block.appendChild(el('p', 'placeholder', '宣言仕様がありません。'));
     return block;
   }
-  block.appendChild(table(['節', '項目', '宣言値'], part.specRows.map((r) => [r.section, r.item, el('span', 'mono', r.value)])));
+  block.appendChild(table(['節', '項目', '宣言値'], part.specRows.map((r) => [r.section, r.item, el('span', 'mono', r.value)]), 'spec'));
   if (part.specTruncated) {
     block.appendChild(el('p', 'check-note', '行数の上限で打ち切りました。'));
   }
