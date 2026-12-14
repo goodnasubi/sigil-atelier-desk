@@ -761,3 +761,15 @@ body {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* 検品室「連携束（Karakuri）」（墨壺タブの sumi-* を共用） */
+.sumi-badge-warn { color: #7a4b00; background: #fff1cf; }
+.kara-prov-unknown_origin { border: 2px solid #c07a00; border-radius: 6px; padding: 8px; background: #fff8e6; }
+.kara-prov-blocked { border-left: 4px solid #9b1c1c; padding-left: 8px; }
+.kara-blocked .sumi-block h4 { color: var(--err-text); }
+.kara-scope { border: 1px solid #c07a00; background: #fff8e6; border-radius: 6px; padding: 6px 10px; margin: 8px 0; }
+.kara-scope p { margin: 4px 0; }
+.kara-list { margin: 4px 0 4px 1.2em; padding: 0; overflow-wrap: anywhere; }
+.sumi-table-meta th:first-child, .sumi-table-manifest th:first-child, .sumi-table-coverage th:first-child, .sumi-table-unknown th:first-child { width: 38%; }
+.sumi-table-checks th:nth-child(1) { width: 30%; }
+.sumi-table-checks th:nth-child(2) { width: 34%; }

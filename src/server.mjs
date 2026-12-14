@@ -36,6 +36,7 @@ import {
   runSigilCheck,
 } from './check-result.mjs';
 import { ArchiveStore } from './archive.mjs';
+import { loadKarakuriBundles } from './karakuri-bundle-view.mjs';
 import { loadSumitsuboParts } from './sumitsubo-view.mjs';
 import { ApprenticeManager, createDefaultAdapters } from './apprentice-runner.mjs';
 import {
@@ -57,6 +58,7 @@ const STATIC_ASSETS = new Map([
   ['/design.js', { file: 'design.js', contentType: 'application/javascript; charset=utf-8' }],
   ['/app.js', { file: 'app.js', contentType: 'application/javascript; charset=utf-8' }],
   ['/sumitsubo.js', { file: 'sumitsubo.js', contentType: 'application/javascript; charset=utf-8' }],
+  ['/karakuri.js', { file: 'karakuri.js', contentType: 'application/javascript; charset=utf-8' }],
 ]);
 
 const SECURITY_HEADERS = {
@@ -819,6 +821,27 @@ export function createAppServer({
             workspace: { id: ws.id, name: ws.name },
             dir: 'sumitsubo',
             note: 'Atelier は署名を再検証しません。attest.py verify の結果を表示し、今のファイルと合わない結果は未検証と表示します。',
+            ...loaded,
+          },
+          { isHead, maxResponseBytes },
+        );
+        return;
+      }
+
+      if (pathname === '/api/karakuri-bundle') {
+        // 検品室「連携束（Karakuri）」: karakuri/<束>/ を読み取り専用で検証して返す（署名は検証しない）。
+        // 束の検証に失敗した束、出所証明の扱いで遮断した束は、中身（仕様・検査結果）を返さず理由だけを返す。
+        const ws = registry.get(url.searchParams.get('workspace'));
+        const loaded = loadKarakuriBundles(ws.rootReal, { now: Date.now() });
+        sendJson(
+          res,
+          200,
+          {
+            provisional: true,
+            stage: 'karakuri-stage-4-4',
+            workspace: { id: ws.id, name: ws.name },
+            dir: 'karakuri',
+            note: 'Atelier は署名を検証しません。束の検証（結び付け 1〜5）と、forge-attest verify の結果の照合だけを行い、遮断した束の中身は返しません。verified は検査した範囲の結果で、全域の保証ではありません。',
             ...loaded,
           },
           { isHead, maxResponseBytes },
