@@ -1,4 +1,5 @@
 import { openDesignRoom } from './design.js';
+import { cancelKarakuriView, loadKarakuriView } from './karakuri.js';
 import { cancelSumitsuboView, loadSumitsuboView } from './sumitsubo.js';
 
 // 段1・段2 先行原型（暫定構成）— 読み取り専用の仕様表示・仕様差分 UI
@@ -484,6 +485,9 @@ reloadBtn.addEventListener('click', () => {
   if (!sumitsuboLayout.classList.contains('hidden')) {
     loadSumitsuboView(sumitsuboContainer, sumitsuboBanner, workspaceSelect.value);
   }
+  if (!karakuriLayout.classList.contains('hidden')) {
+    loadKarakuriView(karakuriContainer, karakuriBanner, workspaceSelect.value);
+  }
 });
 
 filterInput.addEventListener('input', () => {
@@ -499,6 +503,10 @@ const tabSumitsubo = document.getElementById('tab-sumitsubo');
 const sumitsuboLayout = document.getElementById('sumitsubo-layout');
 const sumitsuboContainer = document.getElementById('sumitsubo-container');
 const sumitsuboBanner = document.getElementById('sumitsubo-banner');
+const tabKarakuri = document.getElementById('tab-karakuri');
+const karakuriLayout = document.getElementById('karakuri-layout');
+const karakuriContainer = document.getElementById('karakuri-container');
+const karakuriBanner = document.getElementById('karakuri-banner');
 const specLayout = document.querySelector('.workspace-layout');
 const diffLayout = document.getElementById('diff-layout');
 const snapshotA = document.getElementById('snapshot-a');
@@ -536,21 +544,26 @@ function showDiffBanner(message, isError = false) {
 function setMode(mode) {
   const isDiff = mode === 'diff';
   const isSumitsubo = mode === 'sumitsubo';
+  const isKarakuri = mode === 'karakuri';
   document.getElementById('module-detail').setAttribute('aria-label', mode === 'check' ? '検証結果' : '仕様詳細');
-  for (const [tabMode, tab] of [['spec', tabSpec], ['diff', tabDiff], ['check', tabCheck], ['sumitsubo', tabSumitsubo]]) {
+  for (const [tabMode, tab] of [['spec', tabSpec], ['diff', tabDiff], ['check', tabCheck], ['sumitsubo', tabSumitsubo], ['karakuri', tabKarakuri]]) {
     const active = mode === tabMode;
     tab.classList.toggle('active', active);
     tab.setAttribute('aria-pressed', String(active));
   }
   specLayout.classList.toggle('check-mode', mode === 'check');
-  specLayout.classList.toggle('hidden', isDiff || isSumitsubo);
+  specLayout.classList.toggle('hidden', isDiff || isSumitsubo || isKarakuri);
   diffLayout.classList.toggle('hidden', !isDiff);
   sumitsuboLayout.classList.toggle('hidden', !isSumitsubo);
+  karakuriLayout.classList.toggle('hidden', !isKarakuri);
   if (isDiff && workspaceSelect.value) {
     loadSnapshots();
   }
   if (isSumitsubo) {
     loadSumitsuboView(sumitsuboContainer, sumitsuboBanner, workspaceSelect.value);
+  }
+  if (isKarakuri) {
+    loadKarakuriView(karakuriContainer, karakuriBanner, workspaceSelect.value);
   }
 }
 
@@ -765,6 +778,7 @@ tabSpec.addEventListener('click', () => setMode('spec'));
 tabDiff.addEventListener('click', () => setMode('diff'));
 tabCheck.addEventListener('click', () => setMode('check'));
 tabSumitsubo.addEventListener('click', () => setMode('sumitsubo'));
+tabKarakuri.addEventListener('click', () => setMode('karakuri'));
 diffBtn.addEventListener('click', runDiff);
 workspaceSelect.addEventListener('change', () => {
   // 差分タブが隠れていても、前のワークスペースの比較結果と保留中の要求を必ず無効化する
@@ -785,6 +799,11 @@ workspaceSelect.addEventListener('change', () => {
   cancelSumitsuboView();
   if (!sumitsuboLayout.classList.contains('hidden')) {
     loadSumitsuboView(sumitsuboContainer, sumitsuboBanner, workspaceSelect.value);
+  }
+  // 連携束（Karakuri）も同じく無効化してから読み直す
+  cancelKarakuriView();
+  if (!karakuriLayout.classList.contains('hidden')) {
+    loadKarakuriView(karakuriContainer, karakuriBanner, workspaceSelect.value);
   }
 });
 

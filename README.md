@@ -19,7 +19,7 @@ Atelier の画面は「工房の家」です。家を縦に切った断面が主
 
 - **4階 状況室**: プロジェクト全体の進み具合、次の節目、止まっているものを一望する
 - **3階 設計室**: 仕様を書く机と、調査材料を置く場所
-- **2階 検品室**: 仕様表示・仕様差分・検証結果と、墨壺（CAD）の部品検査を確認する
+- **2階 検品室**: 仕様表示・仕様差分・検証結果と、墨壺（CAD）の部品検査と Karakuri の連携束を確認する
 - **1階 作業場**: 見習い（AI）が作業する場所。状態と仕事の並び、実行の様子が見える
 - **地下1階 記録庫**: 指示・割り当て・実行・調査の根拠など、全ての記録を追記専用で保管する
 
@@ -82,6 +82,22 @@ CAD ソフト Sigil Sumitsubo（[goodnasubi/sigil-sumitsubo-line](https://github
 
 Atelier は署名を再検証しません。`attest.py verify` の結果を表示し、その結果が今の `manifest.json`・`result.json` に対するものかをハッシュで確かめ、合わなければ「未検証」と表示します。入力形式と表示の規則は [docs/sumitsubo-view.md](docs/sumitsubo-view.md) にあります。
 
+#### 連携束（Karakuri）
+
+Karakuri（[goodnasubi/sigil-karakuri-stage](https://github.com/goodnasubi/sigil-karakuri-stage)）の段4「Atelier の表示」に対応する画面です。ワークスペースの `karakuri/<束>/` に置いた連携束 `karakuri-bundle` v1（`bundle.json`・`check-result.json`・`spec.json`）を読み取り専用で読み、仕様一覧・検査結果（3 値の判定・層ごとの検査・再現できる反例・未検証の範囲・`coverage`）・出所証明の状態を表示します。
+
+- 読み込みのたびに、束の検証（結び付け 1〜5）と、forge-attest `verify` の結果の照合を行います。束の検証に失敗した束は表示せず、理由の語だけを出します。
+- 出所証明の扱いは Karakuri ADR 0004 決定 5 の表どおりです。既定の `enforce` では、証明のない束（`Unsigned` など）は**遮断**され、仕様・検査結果の中身は画面にも API にも出ません。期限つき `warn` のときだけ「出所不明」印つきで表示します。`InvalidSignature` などは常に遮断します。
+- `verified` でも常に「未検証の範囲あり」を出し、全域の保証として見せません。
+- Atelier は署名を検証しません。実署名・実検証の接続は Karakuri の Issue #37 に残っており、検証結果ファイルの形式は暫定です。入力形式・表示の規則・保証しないことは [docs/karakuri-bundle-view.md](docs/karakuri-bundle-view.md) にあります。
+
+以下は、Karakuri が実際に書いた束と模擬の検証結果で撮影しました（署名は付いていません）。
+
+![連携束 既定の enforce（証明なしは遮断）と出所確認済みの束（スマホ幅）](assets/ui-karakuri-enforce-mobile.png)
+
+![連携束 反例あり（デスクトップ幅）](assets/ui-karakuri-counterexample-desktop.png)
+
+
 ## これからの姿（第2フェーズ「工房化」の構想）
 
 ![工房化のイメージ図](assets/atelier-house-concept.png)
@@ -111,6 +127,7 @@ Atelier の家には、役割の違うキャラクターたちが住んでいま
 <img src="assets/character-commander.png" alt="司令塔" width="260">
 
 司令塔は紺のコートにインカムを着け、タブレットと指示書を持った姿です。見習いたちとは一目で区別がつき、後述の衣装の着せ替え対象にはなりません。
+
 
 ### 見習い8人と秘書見習い
 
@@ -170,6 +187,7 @@ node src/server.mjs --allow-dir /path/to/sigil-project
 
 - `GET /api/snapshots?workspace=<id>` — 比較候補のディレクトリ（ワークスペース内、`.` を含む相対パス。深さ 3・200 件まで）を返す
 - `GET /api/spec-diff?workspace=<id>&a=<reldir>&b=<reldir>` — 2 つのスナップショットの仕様差分（`SpecDiff` DTO）を返す
+- `GET /api/karakuri-bundle?workspace=<id>` — ワークスペースの `karakuri/<束>/` の連携束を検証して読み、仕様一覧・検査結果・出所証明の状態を返す（読み取り専用。遮断した束は中身を返さない。形式は [docs/karakuri-bundle-view.md](docs/karakuri-bundle-view.md)）
 - `GET /api/sumitsubo?workspace=<id>` — ワークスペースの `sumitsubo/<部品>/` に置いた Sumitsubo の JSON 出力を読み、部品ごとの仕様一覧・検査結果・署名検証の表示状態を返す（読み取り専用。形式は [docs/sumitsubo-view.md](docs/sumitsubo-view.md)）
 
 ### 工房段 (ii) の仕様保存
@@ -285,4 +303,4 @@ npm test
 
 ## 現在の状態
 
-ADR 0083 の段表の工房段 (i)〜(iii) は、すべて実装済みです（段表に次の工房段はなく、段4（Sigil 製への移行）は開始条件が未決のため未着手です）。工房段 (iii-b) として、司令塔によるローカル CLI 実行、ガードレール、追記専用記録庫、および設計書 5 章の自動テストを備えています。3階の設計室で仕様を確定でき、段1〜段3の仕様表示・仕様差分・検証結果は2階の検品室にあります。検品室には、Sigil Sumitsubo の段4に対応する「部品検査（墨壺）」（仕様一覧・検査結果・署名検証結果の表示）も加えました。
+ADR 0083 の段表の工房段 (i)〜(iii) は、すべて実装済みです（段表に次の工房段はなく、段4（Sigil 製への移行）は開始条件が未決のため未着手です）。工房段 (iii-b) として、司令塔によるローカル CLI 実行、ガードレール、追記専用記録庫、および設計書 5 章の自動テストを備えています。3階の設計室で仕様を確定でき、段1〜段3の仕様表示・仕様差分・検証結果は2階の検品室にあります。検品室には、Sigil Sumitsubo の段4に対応する「部品検査（墨壺）」（仕様一覧・検査結果・署名検証結果の表示）と、Karakuri 段4-4 に対応する「連携束（Karakuri）」（束の検証・仕様一覧・検査結果・出所証明の状態の表示。実署名の接続は Karakuri 側に残る）も加えました。
