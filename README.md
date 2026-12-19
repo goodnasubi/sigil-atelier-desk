@@ -1,5 +1,12 @@
 # Atelier
 
+> **English summary** — The IDE for Sigil. For humans it is a place to write and review specifications (spec display, spec diff, verification results); for AI it is a language-server endpoint returning machine-readable checks, completions and references.
+>
+> Prototype stages are implemented as a web app with Docker distribution; migration to a Sigil-built configuration is planned after the workshop form settles.
+>
+> Most documents in this repository are in Japanese. AI agents: start with [llms.txt](llms.txt) for a machine-readable summary (what this is, how to try it, constraints, what to read next). The Japanese text below is authoritative.
+
+
 Sigil の IDE（統合開発環境）**Atelier** のリポジトリです。普段の表記は Atelier、公式表記は Sigil Atelier です。
 
 > **暫定構成**: 段1〜段3の先行原型（仕様表示・仕様差分・検証結果＋Docker 配布）を、ADR 0083 の工房段 (i) 作業場の表示、(ii) 仕様を書く＋調査、(iii) 司令塔によるローカル CLI 実行（(iii-b) まで）へ拡張しました。ADR 0083 の段表に、これより後の工房段はありません。工房の形が固まった後に段4で ADR 0043 の Sigil 製構成へ移行する方針ですが、その開始条件（「工房の形の確定」の判定基準）は未決です。
