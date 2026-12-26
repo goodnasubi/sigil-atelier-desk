@@ -4,25 +4,37 @@
 
 This repository is part of the Sigil family. Sigil is a programming language designed for AI to write and maintain code while humans review only the specification; see https://github.com/goodnasubi/sigil and its llms.txt (https://github.com/goodnasubi/sigil/blob/main/llms.txt). Most documents here are in Japanese; this file is an English, machine-readable entrance. When this file and the Japanese documents disagree, the Japanese documents on the `main` branch are authoritative.
 
+Do not read everything. Read only the sections relevant to your task, using the map below. README.md is a short entrance; details live in docs/ (index: docs/README.md).
+
 ## Status and constraints
 
-Prototype stages are implemented as a web app with Docker distribution; migration to a Sigil-built configuration is planned after the workshop form settles.
+Prototype stages are implemented as a web app with Docker distribution; migration to a Sigil-built configuration is planned after the workshop form settles. Only workspaces allowed at startup are served; writes are limited to spec confirmation, other APIs are GET/HEAD only, path escapes are rejected, and arbitrary command execution from the browser is never allowed. "Type check passed" is never presented as "proved"; unverified contract verification is labelled as such.
 
 ## Try it
 
 ```bash
 git clone https://github.com/goodnasubi/sigil-atelier-desk
 cd sigil-atelier-desk
+node src/server.mjs --allow-dir /path/to/sigil-project
+npm test
 ```
 
-Build, test and usage commands are documented in the Japanese README of this repository; follow them exactly rather than guessing. Components written in Sigil need the Sigil toolchain from https://github.com/goodnasubi/sigil (build from source with Cargo).
+Zero external dependencies (Node.js 22+ standard library only). Docker distribution is also available; see docs/prototype-usage.md. Components written in Sigil need the Sigil toolchain from https://github.com/goodnasubi/sigil (build from source with Cargo).
 
-## Read next
+## Read only what you need
 
-- README.md (Japanese)
-- docs/
+- Positioning, reference products, avatar: docs/overview.md
+- Screens (floors, rooms, Sumitsubo parts inspection, Karakuri bundles): docs/screens.md
+- Workshop vision and characters: docs/vision-characters.md
+- Startup, CLI options, APIs, spec saving, spec diff / check-result design decisions, Docker, safety boundary: docs/prototype-usage.md
+- Coordinator interface, guardrails, append-only archive (workshop stage iii-b): docs/coordinator-archive.md
+- Sumitsubo view input format and display rules: docs/sumitsubo-view.md
+- Karakuri bundle view input format and display rules: docs/karakuri-bundle-view.md
+- Workshop stage (iii) design: docs/workshop3-design.md
+- Defect-discovery skill for reviews: docs/defect-discovery.md
+- Document index: docs/README.md
 - package.json
 
 ## 日本語の要約
 
-このリポジトリの文書は主に日本語です。詳細は README.md（日本語）を参照してください。このファイルは、AIエージェントと海外の開発者向けの英語の入口です。食い違いがある場合は日本語文書が正です。
+このリポジトリの文書は主に日本語です。README.md は短い入口で、詳細は docs/ にあります（目次は docs/README.md）。全文ではなく、関係する節だけを読んでください。このファイルは、AIエージェントと海外の開発者向けの英語の入口です。食い違いがある場合は日本語文書が正です。
